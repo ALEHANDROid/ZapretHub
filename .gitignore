@@ -12,6 +12,7 @@ publish/
 ZapretHub-Portable/
 ZapretHub-Portable.zip
 data/
+usque-config.json
 secrets.dat
 tor-state/
 *.backup

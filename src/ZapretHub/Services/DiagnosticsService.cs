@@ -310,6 +310,19 @@ public static class DiagnosticsService
             Recommendation = dohCount > 0 ? "Защита от перехвата DNS активна" : "Нажмите «Включить Xbox-DNS DoH» во вкладке «Мои игры» или «Диагностика»"
         });
 
+        // Global NRPT override check (e.g., OpenVPN Connect forcing 8.8.8.8/8.8.4.4 over Xbox-DNS DoH)
+        var (nrptActive, nrptDetail) = DnsGuardService.DetectGlobalNrptOverride();
+        if (nrptActive)
+        {
+            items.Add(new ConflictItem
+            {
+                Severity = "ERROR",
+                Name = "Перехват DNS правилом NRPT",
+                Status = nrptDetail,
+                Recommendation = "Правило NRPT перебивает Xbox-DNS DoH (вызывает HTTP 451 в Back 4 Blood и ошибку tapir в Marathon). Отключите OpenVPN Connect / VPN с RU-выходом или переключите сервер."
+            });
+        }
+
         // Hosts duplicates check
         var hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
         if (File.Exists(hostsPath))

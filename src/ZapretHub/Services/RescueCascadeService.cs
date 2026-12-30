@@ -40,7 +40,7 @@ public static class RescueCascadeService
         }
 
         // 3. Essential streaming & gaming domains + clean Bungie/Marathon exclusions
-        string[] coreGeneral = { "kick.com", "live-video.net", "marathonthegame.com", "bungie.net", "bungie.org", "wbgames.com", "wbplay.com", "back4blood.com", "turtlerockstudios.com", "epicgames.dev", "eac-cdn.com", "easyanticheat.net", "vivox.com", "roblox.com", "rbxcdn.com", "rblx.co", "rbxinfra.net", "ea.com", "battlefield.com", "electronicarts.com", "discord.com", "discord.gg", "discordapp.com", "discord.media" };
+        string[] coreGeneral = { "kick.com", "live-video.net", "marathonthegame.com", "bungie.net", "bungie.org", "wbgames.com", "wbplay.com", "wbagora.com", "back4blood.com", "turtlerockstudios.com", "epicgames.dev", "eac-cdn.com", "easyanticheat.net", "vivox.com", "roblox.com", "rbxcdn.com", "rblx.co", "rbxinfra.net", "ea.com", "battlefield.com", "electronicarts.com", "discord.com", "discord.gg", "discordapp.com", "discord.media" };
         foreach (var d in coreGeneral)
         {
             try { ListsService.AddDomainToGeneralUser(zapretDir, d); } catch { }

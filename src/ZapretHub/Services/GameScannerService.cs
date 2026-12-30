@@ -152,8 +152,8 @@ public static class GameScannerService
             SteamAppIds = new[] { "924970" },
             AntiCheat = "EasyAntiCheat",
             PortsInfo = "TCP 443, 9101-9102, 27015, 27036; UDP 1493, 3478, 4379-4380, 27000-27036 (аккаунт WB Games через Xbox-DNS DoH)",
-            Domains = new[] { "wbgames.com", "wbplay.com", "back4blood.com", "turtlerockstudios.com", "epicgames.dev", "epicgames.com", "eac-cdn.com", "easyanticheat.net", "vivox.com" },
-            ProbeUrls = new[] { "https://account.wbgames.com", "https://api.epicgames.dev", "https://download.eac-cdn.com", "https://download-alt.easyanticheat.net", "https://vivox.com" },
+            Domains = new[] { "wbgames.com", "wbplay.com", "wbagora.com", "back4blood.com", "turtlerockstudios.com", "epicgames.dev", "epicgames.com", "eac-cdn.com", "easyanticheat.net", "vivox.com" },
+            ProbeUrls = new[] { "https://account.wbgames.com", "https://prod-network-api.wbagora.com/status", "https://api.epicgames.dev", "https://download.eac-cdn.com", "https://download-alt.easyanticheat.net", "https://vivox.com" },
             RequiresSmartDns = true
         },
         new()
@@ -488,6 +488,7 @@ public static class GameScannerService
         int tlsTimeouts = 0;
         int tcpBlocked = 0;
         int freezes = 0;
+        int geo451 = 0;
         int okCount = 0;
         int totalChecks = sig.ProbeUrls.Length + sig.TcpChecks.Length;
 
@@ -495,6 +496,7 @@ public static class GameScannerService
         {
             var r = await ProbeGameUrlAsync(url, ct);
             if (r == "OK") okCount++;
+            else if (r == "GEO_451") { geo451++; g.FailedTargets.Add($"{new Uri(url).Host} (геоблок HTTP 451)"); }
             else if (r == "FREEZE") { freezes++; g.FailedTargets.Add($"{new Uri(url).Host} (TCP 16–20KB)"); }
             else if (r == "TLS_TIMEOUT") { tlsTimeouts++; g.FailedTargets.Add($"{new Uri(url).Host} (TLS таймаут)"); }
             else { tcpBlocked++; g.FailedTargets.Add($"{new Uri(url).Host} ({r})"); }
@@ -510,20 +512,38 @@ public static class GameScannerService
         // Check if any signature domain has a hostlist overlap
         var domainOverlap = sig.Domains.Any(d => overlaps.Contains(d));
 
-        // Bungie Marathon / Destiny 2: verify real signon2 SmartDNS routing to avoid error code TAPIR
-        if (sig.RequiresSmartDns && dnsReport != null && dnsReport.NeedsXboxDohFix)
+        // SmartDNS routing check (Marathon / Destiny 2 tapir, Back 4 Blood WB Games / Hydra HTTP 451)
+        if (sig.RequiresSmartDns && ((dnsReport != null && dnsReport.NeedsXboxDohFix) || geo451 > 0))
         {
             g.StatusCode = "NEEDS_DNS";
-            g.StatusText = "Нужен Xbox-DNS DoH";
             g.NeedsFix = true;
             g.NeedsDns = true;
-            g.CoverageText = dnsReport.PlainDnsHijacked ? "DNS перехвачен" : "DNS прямой";
-            g.FailedTargets.Add($"{DnsGuardService.MarathonSignonProbeHost} → {dnsReport.SystemSignonIp}");
-            g.Diagnosis = dnsReport.PlainDnsHijacked
-                ? $"Провайдер перехватывает обычный DNS ({dnsReport.HijackResolverIp}): вход Bungie идёт напрямую ({dnsReport.SystemSignonIp}) вместо SmartDNS ({dnsReport.XboxDohSignonIp}) — ошибка tapir."
-                : $"Вход Bungie идёт напрямую ({dnsReport.SystemSignonIp}) вместо SmartDNS ({dnsReport.XboxDohSignonIp}) — будет ошибка tapir.";
-            g.FixPlan = $"Включить шифрованный Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}, {DnsGuardService.XboxDohTemplate})" +
-                        (hasGlobalGap ? " + zapret2/GameFilter/IPSet" : "");
+            if (dnsReport?.NrptOverrideActive == true)
+            {
+                g.StatusText = "Конфликт NRPT/VPN";
+                g.CoverageText = "DNS перебит NRPT";
+                g.Diagnosis = $"Глобальное правило NRPT ({dnsReport.NrptOverrideDetail}) перебивает Xbox-DNS DoH" +
+                              (geo451 > 0 ? $" — серверы игры возвращают геоблок ({string.Join(", ", g.FailedTargets)})." : " — вход идёт напрямую мимо SmartDNS.");
+                g.FixPlan = "Отключить OpenVPN Connect / VPN с RU-выходом (или сменить сервер на не-RU) и перезапустить игру.";
+            }
+            else if (geo451 > 0)
+            {
+                g.StatusText = "Геоблок (HTTP 451)";
+                g.CoverageText = "Нужен SmartDNS";
+                g.Diagnosis = $"Серверы вернули HTTP 451 (Unavailable For Legal Reasons): {string.Join(", ", g.FailedTargets)}.";
+                g.FixPlan = $"Включить Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}) или использовать не-RU VPN.";
+            }
+            else
+            {
+                g.StatusText = "Нужен Xbox-DNS DoH";
+                g.CoverageText = dnsReport!.PlainDnsHijacked ? "DNS перехвачен" : "DNS прямой";
+                g.FailedTargets.Add($"{DnsGuardService.MarathonSignonProbeHost} → {dnsReport.SystemSignonIp}");
+                g.Diagnosis = dnsReport.PlainDnsHijacked
+                    ? $"Провайдер перехватывает обычный DNS ({dnsReport.HijackResolverIp}): вход идёт напрямую ({dnsReport.SystemSignonIp}) вместо SmartDNS ({dnsReport.XboxDohSignonIp})."
+                    : $"Вход идёт напрямую ({dnsReport.SystemSignonIp}) вместо SmartDNS ({dnsReport.XboxDohSignonIp}).";
+                g.FixPlan = $"Включить шифрованный Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}, {DnsGuardService.XboxDohTemplate})" +
+                            (hasGlobalGap ? " + zapret2/GameFilter/IPSet" : "");
+            }
             return;
         }
 
@@ -560,6 +580,17 @@ public static class GameScannerService
                 ? $"Все проверки пройдены ({okCount}/{totalChecks}). {dnsReport.Summary}."
                 : $"Все проверки пройдены ({okCount}/{totalChecks}). Порты: {sig.PortsInfo}.";
             g.FixPlan = "Действия не требуются.";
+            return;
+        }
+
+        if (geo451 > 0)
+        {
+            g.StatusCode = "NEEDS_VPN";
+            g.StatusText = "Геоблок (HTTP 451)";
+            g.NeedsVpn = true;
+            g.NeedsFix = hasGlobalGap;
+            g.Diagnosis = $"Региональная блокировка HTTP 451: {string.Join(", ", g.FailedTargets)}.";
+            g.FixPlan = "Использовать Xbox-DNS DoH или не-RU VPN / резервный канал.";
             return;
         }
 
@@ -710,11 +741,16 @@ public static class GameScannerService
         if (addedCidrs.Count > 0)
             changes.Add($"CIDR: {string.Join(", ", addedCidrs.Distinct().Take(4))}");
 
-        // 4. Enable Xbox-DNS DoH if any selected game requires SmartDNS (Marathon / Destiny 2 tapir fix)
+        // 4. Enable Xbox-DNS DoH if any selected game requires SmartDNS (Marathon / Destiny 2 tapir, Back 4 Blood HTTP 451)
         if (list.Any(g => g.NeedsDns || g.Signature?.RequiresSmartDns == true))
         {
             var dnsCheck = await DnsGuardService.CheckDnsHealthAsync();
-            if (dnsCheck.NeedsXboxDohFix)
+            if (dnsCheck.NrptOverrideActive && !dnsCheck.MarathonSignonViaSmartDns)
+            {
+                changes.Add($"конфликт NRPT ({dnsCheck.NrptOverrideDetail}) — отключите OpenVPN Connect / смените сервер на не-RU");
+                log?.Report($"ВНИМАНИЕ: глобальное правило NRPT ({dnsCheck.NrptOverrideDetail}) перебивает Xbox-DNS DoH — настройка DNS не подействует, пока VPN активен.");
+            }
+            else if (dnsCheck.NeedsXboxDohFix)
             {
                 if (!ZapretServiceManager.IsAdministrator())
                 {
@@ -722,7 +758,7 @@ public static class GameScannerService
                 }
                 else
                 {
-                    log?.Report("Включаю шифрованный Xbox-DNS DoH для обхода ошибки tapir...");
+                    log?.Report("Включаю шифрованный Xbox-DNS DoH для обхода геоблока / tapir...");
                     var (dnsOk, dnsMsg) = await DnsGuardService.EnableXboxDohAsync();
                     changes.Add(dnsOk ? "Xbox-DNS DoH включён" : $"ошибка DoH: {dnsMsg}");
                 }
@@ -788,6 +824,8 @@ public static class GameScannerService
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             using var resp = await ProbeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             gotHeaders = true;
+            if ((int)resp.StatusCode == 451)
+                return "GEO_451";
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
             var buf = new byte[8192];
             while (totalRead < 65536)

@@ -30,7 +30,7 @@ public static class AppUpdaterService
     public static string GetCurrentVersion()
     {
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        if (ver == null) return "1.5.2";
+        if (ver == null) return "1.5.4";
         return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
     }
 
@@ -205,6 +205,24 @@ if (Test-Path $srcExt) {{
     $dstExt = Join-Path $dst 'extensions'
     New-Item -ItemType Directory -Force -Path $dstExt | Out-Null
     Copy-Item -Path (Join-Path $srcExt '*') -Destination $dstExt -Recurse -Force
+}}
+
+# 2b. Update embedded core binaries (usque / psiphon / etc., never touching data\)
+$srcCore = Join-Path $src 'core'
+if (Test-Path $srcCore) {{
+    $dstCore = Join-Path $dst 'core'
+    New-Item -ItemType Directory -Force -Path $dstCore | Out-Null
+    Get-ChildItem -Path $srcCore -File | ForEach-Object {{
+        $target = Join-Path $dstCore $_.Name
+        for ($a = 0; $a -lt 8; $a++) {{
+            try {{
+                Copy-Item -Path $_.FullName -Destination $target -Force -ErrorAction Stop
+                break
+            }} catch {{
+                Start-Sleep -Milliseconds 500
+            }}
+        }}
+    }}
 }}
 
 # 3. Update zapret base files while preserving user data, lists, ACTIVE fakes, and flags

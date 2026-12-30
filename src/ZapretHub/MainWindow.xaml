@@ -155,7 +155,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
           <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.3 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.4 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
@@ -783,7 +783,7 @@
                   </StackPanel>
                 </DockPanel>
                 <CheckBox x:Name="ChkAutoKickBypass" Content="Автоматически включать при нажатии «ВКЛЮЧИТЬ» в простом режиме" IsChecked="True" Margin="0,0,0,5" Click="ChkAutoKickBypass_Click"/>
-                <CheckBox x:Name="ChkChainWarpPsiphon" Content="Ускорять Psiphon через Cloudflare WARP Proxy (MASQUE h2 — старт ~3 сек мимо ТСПУ)" IsChecked="True" Margin="0,0,0,6" Click="ChkAutoKickBypass_Click"/>
+                <CheckBox x:Name="ChkChainWarpPsiphon" Content="Ускорять Psiphon через WARP (встроенный usque HTTP/2 или WARP Proxy — без отдельной установки)" IsChecked="True" Margin="0,0,0,6" Click="ChkAutoKickBypass_Click"/>
                 <TextBlock Text="Домены через Smart Split-PAC (по одному на строку; видео 1080p60 Kick, YouTube 4K, Twitch, .ru и игры всегда напрямую):" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,4"/>
                 <TextBox x:Name="TxtGeoBypassDomains" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="11.5" AcceptsReturn="True" Height="96" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
                 <WrapPanel>

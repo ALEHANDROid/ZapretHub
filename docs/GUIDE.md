@@ -1,4 +1,4 @@
-# Подробное руководство по настройке ZapretHub v1.5.3
+# Подробное руководство по настройке ZapretHub v1.5.4
 
 Полный справочник по **простому режиму** и **всем 8 вкладкам раздела «Расширенный»**: что делает каждая кнопка, какие режимы выбрать под игры / YouTube 4K / Twitch / Kick (`slots/casino`, VOD) и как диагностировать любые проблемы с ТСПУ, DNS и региональными ограничениями.
 
@@ -204,9 +204,9 @@
 - **Marathon / Destiny 2 (Bungie):**
   - Ошибка **`tapir`** = подмена DNS провайдером → решается **Xbox-DNS DoH** (`www6.signon2.deadorbit.net` должен резолвиться в `87.228.47.197`).
   - Ошибка **`nightingale`** = конфликт `GameFilter TCP` или `IPSet loaded/any` с CDN/Azure → решается `GameFilter = udp`, `IPSet = none`, `marathonthegame.com` и `bungie.net` в `list-general-user.txt`, а `deadorbit.net`, `gravityshavings.net`, `digicert.com` + CDN CIDR в исключениях.
-- **Back 4 Blood (Steam `924970`, EasyAntiCheat / WB Games / EOS / Vivox):**
-  - Включены `wbgames.com`, `wbplay.com`, `back4blood.com`, `turtlerockstudios.com`, `epicgames.dev`, `eac-cdn.com`, `easyanticheat.net`, `vivox.com`.
-  - Вход в аккаунт `account.wbgames.com` проксируется через **Xbox-DNS DoH** (`87.228.47.197`), поэтому для игры автоматически проверяется шифрованный DoH.
+- **Back 4 Blood (Steam `924970`, EasyAntiCheat / WB Games / Hydra / EOS / Vivox):**
+  - Включены `wbgames.com`, `wbplay.com`, `wbagora.com`, `back4blood.com`, `turtlerockstudios.com`, `epicgames.dev`, `eac-cdn.com`, `easyanticheat.net`, `vivox.com`.
+  - Вход в аккаунт `account.wbgames.com` и API `prod-network-api.wbagora.com/status` проксируются через **Xbox-DNS DoH** (`87.228.47.197`); без SmartDNS серверы возвращают **`HTTP 451`** (`hydra_error: 1055`). ZapretHub автоматически обнаруживает `HTTP 451` и глобальные правила **NRPT** (например, от OpenVPN Connect), которые перебивают Xbox-DNS DoH.
   - Порты: `TCP 443, 9101–9102, 27015, 27036`; `UDP 1493, 3478, 4379–4380, 27000–27036` + `GameFilter = udp`.
 - **Battlefield 6 / EA app:** `ea.com`, `battlefield.com`, `electronicarts.com`, проверка `gosredirector.ea.com:42127`.
 - **Fortnite / Epic / DBD / ARC Raiders:** `download.eac-cdn.com`, `api.epicgames.dev`, `embark.*`, `GameFilter = udp`.
@@ -362,7 +362,7 @@
 - **Аудит и защита кода:**
   - `DpapiSecretStore` шифрует пользовательские URI через Windows DPAPI (`%LocalAppData%\ZapretHub\secrets.dat`).
   - `ZapretUpdaterService` проверяет **SHA-256** архивов, требует **`https://`** и защищён от **Zip-Slip**.
-  - `KickGeoBypassService` слушает только `127.0.0.1` и автоматически возвращает исходные `AutoConfigURL` и `HKCU\Software\Psiphon3` при выходе (а при сбое питания чистит залипший `zaprethub.pac` при следующем старте).
+  - `KickGeoBypassService` / `UsqueService` слушают только `127.0.0.1` и автоматически останавливают `usque.exe` и возвращают исходные `AutoConfigURL` и `HKCU\Software\Psiphon3` при выходе (а при сбое питания чистит залипший `zaprethub.pac` при следующем старте). Ключ `usque-config.json` хранится локально в `data\` и не попадает в git или релизный ZIP.
   - `ZapretServiceManager` пишет имя стратегии напрямую через API реестра (без `reg.exe`) и проверяет путь `.bat`-файла внутри `zapret\`.
   - В открытом репозитории и релизном ZIP нет личных данных, настроек `data\`, ключей, логов или чужих прокси-учёток.
 - **Перенос на другой ПК:** распакуйте [ZapretHub-Portable.zip](https://github.com/ALEHANDROid/ZapretHub/releases/latest) в любую папку без кириллицы и пробелов по желанию (например, `D:\ZapretHub`) и нажмите **«ВКЛЮЧИТЬ»**.

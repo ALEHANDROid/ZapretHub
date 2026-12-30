@@ -192,6 +192,7 @@ public partial class MainWindow : Window
         VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
         _torService.Stop(_torSetSysProxy);
         KickGeoBypassService.Stop();
+        UsqueService.Stop();
         PsiphonService.Stop();
         if (_trayIcon != null)
         {

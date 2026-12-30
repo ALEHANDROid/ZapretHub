@@ -22,6 +22,8 @@ public sealed class DnsHealthReport
     public string XboxDohSignonIp { get; set; } = "";
     public string CloudflareDohSignonIp { get; set; } = "";
     public bool MarathonSignonViaSmartDns { get; set; }
+    public bool NrptOverrideActive { get; set; }
+    public string NrptOverrideDetail { get; set; } = "";
     public bool NeedsXboxDohFix { get; set; }
     public string Summary { get; set; } = "";
     public string Recommendation { get; set; } = "";
@@ -149,6 +151,9 @@ public static class DnsGuardService
         }
 
         report.IsXboxDohConfigured = IsXboxDohRegistryEnabled(adapterGuid, adapterDns);
+        var (nrptActive, nrptDetail) = DetectGlobalNrptOverride();
+        report.NrptOverrideActive = nrptActive;
+        report.NrptOverrideDetail = nrptDetail;
 
         var hasSmartDnsDiff =
             !string.IsNullOrEmpty(report.XboxDohSignonIp) &&
@@ -163,13 +168,13 @@ public static class DnsGuardService
                     report.SystemSignonIp == report.XboxDohSignonIp ||
                     report.SystemSignonIp != report.CloudflareDohSignonIp;
             }
-            else if (report.IsXboxDohConfigured)
+            else if (report.IsXboxDohConfigured && !report.NrptOverrideActive)
             {
                 report.MarathonSignonViaSmartDns = true;
             }
         }
 
-        report.NeedsXboxDohFix = !report.MarathonSignonViaSmartDns && (hasSmartDnsDiff || report.PlainDnsHijacked);
+        report.NeedsXboxDohFix = !report.MarathonSignonViaSmartDns && (hasSmartDnsDiff || report.PlainDnsHijacked || report.NrptOverrideActive);
 
         if (report.MarathonSignonViaSmartDns)
         {
@@ -177,6 +182,11 @@ public static class DnsGuardService
             report.Recommendation = report.PlainDnsHijacked
                 ? $"Перехват DNS провайдера ({report.HijackResolverIp}) успешно обойдён шифрованным DoH."
                 : "SmartDNS работает штатно — вход в Marathon должен проходить без ошибки tapir.";
+        }
+        else if (report.NrptOverrideActive)
+        {
+            report.Summary = $"Правило NRPT ({report.NrptOverrideDetail}) перебивает Xbox-DNS DoH";
+            report.Recommendation = "Активен VPN (например, OpenVPN Connect) с глобальным правилом DNS (NRPT). Отключите VPN с RU-выходом или переключите его на не-RU сервер, иначе игры с SmartDNS (Back 4 Blood, Marathon) получают HTTP 451 / ошибку tapir.";
         }
         else if (report.PlainDnsHijacked)
         {
@@ -199,6 +209,53 @@ public static class DnsGuardService
         }
 
         return report;
+    }
+
+    public static (bool Active, string Detail) DetectGlobalNrptOverride()
+    {
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig");
+            if (root == null) return (false, "");
+
+            foreach (var sub in root.GetSubKeyNames())
+            {
+                using var sk = root.OpenSubKey(sub);
+                if (sk == null) continue;
+
+                var rawName = sk.GetValue("Name");
+                var names = rawName switch
+                {
+                    string[] arr => arr,
+                    string s => new[] { s },
+                    _ => Array.Empty<string>()
+                };
+                var isGlobal = names.Any(n =>
+                {
+                    var trimmed = (n ?? "").Trim();
+                    return trimmed == "." || trimmed == "*";
+                });
+                if (!isGlobal) continue;
+
+                var rawServers = (sk.GetValue("GenericDNSServers") as string ?? "").Trim();
+                if (string.IsNullOrEmpty(rawServers)) continue;
+
+                var servers = rawServers
+                    .Split(new[] { ';', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (servers.Length == 0) continue;
+
+                var pointsToXbox = servers.All(s =>
+                    s.Equals(XboxDnsPrimary, StringComparison.OrdinalIgnoreCase) ||
+                    s.Equals(XboxDnsSecondary, StringComparison.OrdinalIgnoreCase));
+                if (pointsToXbox) continue;
+
+                return (true, $"{sub} → {string.Join(", ", servers)}");
+            }
+        }
+        catch { }
+
+        return (false, "");
     }
 
     public static bool IsXboxDohRegistryEnabled(string adapterGuid, string[] adapterDns)
@@ -299,6 +356,9 @@ Write-Output 'DOH_OK'
         var check = await CheckDnsHealthAsync(ct);
         if (check.MarathonSignonViaSmartDns)
             return (true, $"Xbox-DNS DoH включён на «{alias}». Проверка: {MarathonSignonProbeHost} → {check.SystemSignonIp}. Перезапустите Steam и Marathon.");
+
+        if (check.NrptOverrideActive)
+            return (true, $"Xbox-DNS DoH настроен на «{alias}», НО его перебивает правило NRPT ({check.NrptOverrideDetail}). Отключите OpenVPN Connect / конфликтующий VPN или переключите его на не-RU сервер.");
 
         return (true, $"Xbox-DNS DoH применён на «{alias}» ({XboxDnsPrimary}/{XboxDnsSecondary}). Текущий ответ {MarathonSignonProbeHost}: {check.SystemSignonIp}. Если старый IP ещё в кэше — перезапустите Steam/игру.");
     }

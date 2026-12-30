@@ -18,6 +18,8 @@ public static class ConfigService
 
     public static string EmbeddedPsiphonPath => Path.Combine(AppBaseDir, "core", "psiphon3.exe");
 
+    public static string EmbeddedUsquePath => Path.Combine(AppBaseDir, "core", "usque.exe");
+
     public static bool IsPortableMode => File.Exists(Path.Combine(EmbeddedZapretDir, "bin", "winws2.exe"));
 
     public static string AppDataDir

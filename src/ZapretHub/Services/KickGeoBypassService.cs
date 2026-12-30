@@ -13,8 +13,9 @@ namespace ZapretHub.Services;
 /// <summary>
 /// Smart Geo-Bypass Split-PAC: routes ONLY geo-blocked websites and Kick metadata hosts
 /// through the embedded official Psiphon 3 local HTTP/SOCKS5 proxy via an in-process PAC server.
-/// Automatically chains Psiphon through local Cloudflare WARP Proxy (MASQUE h2) when available so
-/// Psiphon connects past TSPU in ~3 seconds with zero TUN adapter conflict.
+/// Automatically chains Psiphon through local Cloudflare WARP Proxy (embedded usque HTTP/2
+/// or Cloudflare WARP Desktop MASQUE h2) when available so Psiphon connects past TSPU quickly
+/// with zero TUN adapter conflict.
 /// Heavy video streams (stream.kick.com 1080p60, *.live-video.net, googlevideo.com), games,
 /// YouTube 4K, Twitch, Discord, banking, and .ru/.su/.рф sites stay DIRECT at full ISP speed.
 /// </summary>
@@ -51,6 +52,7 @@ public static class KickGeoBypassService
     private static object? _origAutoConfigUrl;
     private static bool _autoConfigWasOwned;
     private static bool _usedWarpChain;
+    private static string _warpChainKind = "";
 
     public static bool IsRunning
     {
@@ -201,32 +203,54 @@ public static class KickGeoBypassService
         {
             BackupRegistryOnce();
 
-            // Optionally accelerate Psiphon bootstrap via local WARP Proxy (no TUN adapter conflict, connects in ~3s past TSPU!)
+            // Optionally accelerate Psiphon bootstrap via local WARP Proxy (no TUN adapter conflict!).
+            // Priority: existing loopback WARP -> embedded portable usque (HTTP/2) -> WARP Desktop CLI -> direct Psiphon.
             string parentProxy = "";
             _usedWarpChain = false;
+            _warpChainKind = "";
             if (chainViaWarpProxy && warpProxyPort is >= 1024 and <= 65535)
             {
                 if (await CanConnectLoopbackAsync(warpProxyPort, 300))
                 {
                     parentProxy = $"127.0.0.1:{warpProxyPort}";
                     _usedWarpChain = true;
+                    _warpChainKind = "WARP→Psiphon";
                 }
                 else
                 {
-                    var warpStatus = await VpnHybridService.GetWarpStatusAsync();
-                    if (warpStatus.Equals("Disconnected", StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrEmpty(UsqueService.FindUsqueExe()))
                     {
-                        progress?.Report("Поднимаю WARP Proxy (MASQUE h2) для быстрого старта Psiphon...");
-                        await VpnHybridService.StartWarpProxyCoexistAsync(warpProxyPort, "MASQUE", "h2-only");
-                        for (int w = 0; w < 6; w++)
+                        var (usqueOk, usquePort, usqueMsg) = await UsqueService.StartAsync(warpProxyPort, progress, ct);
+                        if (usqueOk && usquePort > 0)
                         {
-                            if (await CanConnectLoopbackAsync(warpProxyPort, 300))
+                            parentProxy = $"127.0.0.1:{usquePort}";
+                            _usedWarpChain = true;
+                            _warpChainKind = "usque→Psiphon";
+                        }
+                        else
+                        {
+                            progress?.Report($"Встроенный WARP (usque) недоступен ({usqueMsg}), пробую резерв...");
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(parentProxy))
+                    {
+                        var warpStatus = await VpnHybridService.GetWarpStatusAsync();
+                        if (warpStatus.Equals("Disconnected", StringComparison.OrdinalIgnoreCase))
+                        {
+                            progress?.Report("Поднимаю WARP Proxy (MASQUE h2) для быстрого старта Psiphon...");
+                            await VpnHybridService.StartWarpProxyCoexistAsync(warpProxyPort, "MASQUE", "h2-only");
+                            for (int w = 0; w < 6; w++)
                             {
-                                parentProxy = $"127.0.0.1:{warpProxyPort}";
-                                _usedWarpChain = true;
-                                break;
+                                if (await CanConnectLoopbackAsync(warpProxyPort, 300))
+                                {
+                                    parentProxy = $"127.0.0.1:{warpProxyPort}";
+                                    _usedWarpChain = true;
+                                    _warpChainKind = "WARP→Psiphon";
+                                    break;
+                                }
+                                await Task.Delay(500, ct);
                             }
-                            await Task.Delay(500, ct);
                         }
                     }
                 }
@@ -244,7 +268,7 @@ public static class KickGeoBypassService
                 key.SetValue("SSHParentProxyHost", parentProxy, RegistryValueKind.String);
             }
 
-            var modeNote = _usedWarpChain ? "WARP→Psiphon" : "Psiphon";
+            var modeNote = _usedWarpChain ? _warpChainKind : "Psiphon";
             LastStatus = $"Запуск {modeNote} для гео-сайтов...";
             progress?.Report(LastStatus);
             StatusChanged?.Invoke(LastStatus);
@@ -345,12 +369,15 @@ public static class KickGeoBypassService
 
         if (needRestore) RestoreRegistry();
 
+        UsqueService.Stop();
+
         EgressLocation = "";
         PacUrl = "";
         _httpPort = 0;
         _socksPort = 0;
         _pacPort = 0;
         _usedWarpChain = false;
+        _warpChainKind = "";
         LastStatus = "Остановлен";
         StatusChanged?.Invoke(LastStatus);
     }
