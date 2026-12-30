@@ -1,4 +1,4 @@
-# Подробное руководство по настройке ZapretHub v1.5.1
+# Подробное руководство по настройке ZapretHub v1.5.2
 
 Полный справочник по **простому режиму** и **всем 8 вкладкам раздела «Расширенный»**: что делает каждая кнопка, какие режимы выбрать под игры / YouTube 4K / Twitch / Kick (`slots/casino`, VOD) и как диагностировать любые проблемы с ТСПУ, DNS и региональными ограничениями.
 
@@ -144,6 +144,11 @@
 - **Флаг `checkupdates.enabled`:** включает/выключает встроенную проверку обновлений самого `service.bat`.
 - **«Включить TCP Timestamps»:** выполняет `netsh interface tcp set global timestamps=enabled` (обязательно для корректной работы `tcp_ts=-600000` в стратегиях `zapret2`).
 
+### Автообновление приложения ZapretHub (GitHub)
+- При запуске приложения (чекбокс **«Проверять новые версии ZapretHub при запуске»**, включён по умолчанию) проверяется последний релиз `ALEHANDROid/ZapretHub`.
+- Если вышла новая версия, в **простом режиме** появится ненавязчивый баннер **«Доступна новая версия ZapretHub vX.Y.Z»** с кнопкой **«Обновить»** (в расширенном — на вкладке *Настройки zapret*).
+- Перед установкой архив `ZapretHub-Portable.zip` скачивается строго по **HTTPS**, проходит обязательную проверку **SHA-256** (без совпадения обновление отклоняется) и **Zip-Slip-защиту**, после чего приложение само закрывается, обновляет `ZapretHub.exe` / базовые файлы (сохраняя `data\`, пользовательские списки, `GameFilter`, `YouTube WS`, `targets.txt`, `ACTIVE_*.bin`) и перезапускается.
+
 ### Автообновление ядра zapret2 и списков IPSet
 - **«Проверять обновления при запуске»** — тихая проверка новых релизов `Flowseal/zapret-discord-youtube` (в фоне, ничего не ломает).
 - **«Автообновлять ядро (если запущено от админа)»** — автоматически обновляет бинарники при наличии новой версии.
@@ -199,6 +204,10 @@
 - **Marathon / Destiny 2 (Bungie):**
   - Ошибка **`tapir`** = подмена DNS провайдером → решается **Xbox-DNS DoH** (`www6.signon2.deadorbit.net` должен резолвиться в `87.228.47.197`).
   - Ошибка **`nightingale`** = конфликт `GameFilter TCP` или `IPSet loaded/any` с CDN/Azure → решается `GameFilter = udp`, `IPSet = none`, `marathonthegame.com` и `bungie.net` в `list-general-user.txt`, а `deadorbit.net`, `gravityshavings.net`, `digicert.com` + CDN CIDR в исключениях.
+- **Back 4 Blood (Steam `924970`, EasyAntiCheat / WB Games / EOS / Vivox):**
+  - Включены `wbgames.com`, `wbplay.com`, `back4blood.com`, `turtlerockstudios.com`, `epicgames.dev`, `eac-cdn.com`, `easyanticheat.net`, `vivox.com`.
+  - Вход в аккаунт `account.wbgames.com` проксируется через **Xbox-DNS DoH** (`87.228.47.197`), поэтому для игры автоматически проверяется шифрованный DoH.
+  - Порты: `TCP 443, 9101–9102, 27015, 27036`; `UDP 1493, 3478, 4379–4380, 27000–27036` + `GameFilter = udp`.
 - **Battlefield 6 / EA app:** `ea.com`, `battlefield.com`, `electronicarts.com`, проверка `gosredirector.ea.com:42127`.
 - **Fortnite / Epic / DBD / ARC Raiders:** `download.eac-cdn.com`, `api.epicgames.dev`, `embark.*`, `GameFilter = udp`.
 - **Roblox:** `roblox.com`, `rbxcdn.com`, `rblx.co`, `rbxinfra.net` + AS22697 CIDR в `ipset-all.txt.backup`.

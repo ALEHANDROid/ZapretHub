@@ -151,9 +151,10 @@ public static class GameScannerService
             DisplayMatch = "Back 4 Blood",
             SteamAppIds = new[] { "924970" },
             AntiCheat = "EasyAntiCheat",
-            PortsInfo = "TCP 443; GameFilter UDP 1024-65535",
-            Domains = new[] { "wbgames.com" },
-            ProbeUrls = new[] { "https://download.eac-cdn.com" }
+            PortsInfo = "TCP 443, 9101-9102, 27015, 27036; UDP 1493, 3478, 4379-4380, 27000-27036 (аккаунт WB Games через Xbox-DNS DoH)",
+            Domains = new[] { "wbgames.com", "wbplay.com", "back4blood.com", "turtlerockstudios.com", "epicgames.dev", "epicgames.com", "eac-cdn.com", "easyanticheat.net", "vivox.com" },
+            ProbeUrls = new[] { "https://account.wbgames.com", "https://api.epicgames.dev", "https://download.eac-cdn.com", "https://download-alt.easyanticheat.net", "https://vivox.com" },
+            RequiresSmartDns = true
         },
         new()
         {

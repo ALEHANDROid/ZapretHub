@@ -16,6 +16,7 @@ public sealed class HubSettings
     public bool StartMinimized { get; set; } = false;
     public bool AutoCheckZapretUpdates { get; set; } = true;
     public bool AutoUpdateZapretCore { get; set; } = false;
+    public bool AutoCheckAppUpdates { get; set; } = true;
     public string ZapretUpdateMirrorUrl { get; set; } = "";
     public string TorTransport { get; set; } = "snowflake";
     public int TorSocksPort { get; set; } = 9050;

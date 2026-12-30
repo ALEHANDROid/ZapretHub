@@ -110,6 +110,14 @@
             </DockPanel>
           </Border>
 
+          <!-- App Auto-Update Banner (shown only when a newer GitHub release is found) -->
+          <Border x:Name="SimpleAppUpdateBanner" Style="{StaticResource CardStyle}" Background="#17223B" BorderBrush="#3B82F6" Padding="11,6" Margin="0,0,0,8" Visibility="Collapsed">
+            <DockPanel>
+              <Button x:Name="BtnSimpleAppUpdate" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Background="#2563EB" Content="Обновить" Padding="11,4" FontSize="12" Margin="8,0,0,0" Click="BtnAppUpdateInstall_Click"/>
+              <TextBlock x:Name="TxtSimpleAppUpdateBanner" Text="Доступно обновление ZapretHub" FontSize="12" Foreground="#BFDBFE" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+          </Border>
+
           <!-- 2 Clean Action Buttons -->
           <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="🛠  Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
           <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Для стримов и сайтов с жёстким ограничением по стране (например, slots/casino)" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
@@ -147,7 +155,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
           <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.1 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.2 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
@@ -182,9 +190,9 @@
             <Button Style="{StaticResource SecondaryBtn}" Content="← Простой вид" Padding="12,5" FontSize="12" Margin="0,0,8,0" Click="BtnToggleSimple_Click"/>
             <Button Style="{StaticResource SecondaryBtn}" Content="↻ Обновить" Padding="12,5" FontSize="12" Click="BtnRefresh_Click"/>
           </StackPanel>
-          <StackPanel VerticalAlignment="Center">
+          <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
             <TextBlock x:Name="TxtHeaderTitle" Text="Обзор системы" FontSize="18" FontWeight="SemiBold"/>
-            <TextBlock x:Name="TxtHeaderSub" Text="Путь zapret: загрузка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0"/>
+            <TextBlock x:Name="TxtHeaderSub" Text="Путь zapret: загрузка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -427,6 +435,19 @@
 
             <Border Style="{StaticResource CardStyle}">
               <StackPanel>
+                <TextBlock Text="Автообновление приложения ZapretHub (GitHub)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <TextBlock x:Name="TxtAppUpdateInfo" Text="Текущая версия: — • Последняя на GitHub: не проверялась" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,8"/>
+                <CheckBox x:Name="ChkAppAutoCheck" Content="Проверять новые версии ZapretHub при запуске" Margin="0,0,0,10" Click="ChkHubUpdateOpts_Click"/>
+                <WrapPanel>
+                  <Button x:Name="BtnCheckAppUpdate" Style="{StaticResource PrimaryBtn}" Content="🔎 Проверить версию ZapretHub" Margin="0,0,8,6" Click="BtnCheckAppUpdate_Click"/>
+                  <Button x:Name="BtnInstallAppUpdate" Style="{StaticResource SuccessBtn}" Content="⬆ Обновить ZapretHub (SHA-256)" Margin="0,0,8,6" Click="BtnAppUpdateInstall_Click"/>
+                </WrapPanel>
+                <TextBlock x:Name="TxtAppUpdateStatus" Text="Проверяет релизы ALEHANDROid/ZapretHub. Перед установкой проверяется SHA-256; настройки, data\ и списки сохраняются." FontSize="12" Foreground="{StaticResource VpnBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
                 <TextBlock Text="Автообновление ядра zapret2 и списков IPSet" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
                 <TextBlock x:Name="TxtUpdateVersionInfo" Text="Локальная версия: — • Последняя на GitHub: не проверялась" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10"/>
                 <WrapPanel Margin="0,0,0,10">
@@ -612,7 +633,7 @@
                     <ComboBoxItem Content="h3-only"/>
                   </ComboBox>
                   <TextBlock Text="Порт:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                  <TextBox x:Name="TxtWarpProxyPort" Style="{StaticResource DarkTextBox}" Width="68" Text="40000"/>
+                  <TextBox x:Name="TxtWarpProxyPort" Style="{StaticResource DarkTextBox}" Width="84" Text="40000"/>
                 </WrapPanel>
                 <WrapPanel>
                   <Button Style="{StaticResource SuccessBtn}" Content="⚡ WARP Proxy + zapret2 (без конфликта)" Margin="0,0,8,6" Click="BtnWarpProxyCoexist_Click"/>
@@ -729,9 +750,9 @@
                     <ComboBoxItem Content="direct"/>
                   </ComboBox>
                   <TextBlock Text="SOCKS5:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                  <TextBox x:Name="TxtTorSocksPort" Style="{StaticResource DarkTextBox}" Width="65" Text="9050" Margin="0,0,12,0"/>
+                  <TextBox x:Name="TxtTorSocksPort" Style="{StaticResource DarkTextBox}" Width="80" Text="9050" Margin="0,0,12,0"/>
                   <TextBlock Text="HTTP-прокси:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                  <TextBox x:Name="TxtTorHttpPort" Style="{StaticResource DarkTextBox}" Width="65" Text="9080" Margin="0,0,14,0"/>
+                  <TextBox x:Name="TxtTorHttpPort" Style="{StaticResource DarkTextBox}" Width="80" Text="9080" Margin="0,0,14,0"/>
                   <CheckBox x:Name="ChkTorSysProxy" Content="Включить системный HTTP-прокси Windows" VerticalAlignment="Center"/>
                 </WrapPanel>
                 <ProgressBar x:Name="BarTorBootstrap" Height="8" Minimum="0" Maximum="100" Value="0" Margin="0,2,0,4" Foreground="{StaticResource SuccessBrush}" Background="{StaticResource InputBgBrush}"/>

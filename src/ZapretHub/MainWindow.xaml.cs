@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _advancedDataLoaded;
     private bool _torSetSysProxy;
     private UpdateCheckResult? _lastUpdateCheck;
+    private AppUpdateCheckResult? _lastAppUpdateCheck;
     private readonly TorService _torService = new();
     private List<DetectedGameRow> _detectedGames = new();
     private bool _kickAutoStartAttempted;
@@ -92,6 +93,10 @@ public partial class MainWindow : Window
             {
                 _ = CheckUpdatesBackgroundAsync(allowAutoInstall: _settings.AutoUpdateZapretCore);
             }
+            if (_settings.AutoCheckAppUpdates)
+            {
+                _ = CheckAppUpdatesBackgroundAsync();
+            }
         };
     }
 
@@ -101,6 +106,8 @@ public partial class MainWindow : Window
         ChkStartMin.IsChecked = _settings.StartMinimized;
         ChkHubAutoCheck.IsChecked = _settings.AutoCheckZapretUpdates;
         ChkHubAutoInstall.IsChecked = _settings.AutoUpdateZapretCore;
+        ChkAppAutoCheck.IsChecked = _settings.AutoCheckAppUpdates;
+        TxtAppUpdateInfo.Text = $"Текущая версия: v{AppUpdaterService.GetCurrentVersion()} • Последняя на GitHub: не проверялась";
         TxtZapretDir.Text = _settings.ZapretDir;
         TxtCustomVpnPath.Text = _settings.CustomVpnPath;
         TxtProxyCorePath.Text = _settings.ProxyCorePath;
@@ -1249,7 +1256,122 @@ public partial class MainWindow : Window
     {
         _settings.AutoCheckZapretUpdates = ChkHubAutoCheck.IsChecked == true;
         _settings.AutoUpdateZapretCore = ChkHubAutoInstall.IsChecked == true;
+        _settings.AutoCheckAppUpdates = ChkAppAutoCheck.IsChecked == true;
         ConfigService.Save(_settings);
+    }
+
+    private async Task CheckAppUpdatesBackgroundAsync()
+    {
+        try
+        {
+            var res = await AppUpdaterService.CheckForAppUpdateAsync();
+            _lastAppUpdateCheck = res;
+            if (!string.IsNullOrEmpty(res.Error))
+            {
+                TxtAppUpdateStatus.Text = res.Error;
+                return;
+            }
+            TxtAppUpdateInfo.Text = $"Текущая версия: v{res.LocalVersion} • Последняя на GitHub: v{res.LatestVersion}" + (res.HasUpdate ? " (доступно обновление!)" : " (актуальна)");
+            if (res.HasUpdate)
+            {
+                TxtSimpleAppUpdateBanner.Text = $"Доступна новая версия ZapretHub v{res.LatestVersion}";
+                SimpleAppUpdateBanner.Visibility = Visibility.Visible;
+                TxtAppUpdateStatus.Text = $"Найдена новая версия ZapretHub v{res.LatestVersion}. Нажмите «Обновить ZapretHub (SHA-256)».";
+                Log($"Доступно обновление ZapretHub: v{res.LocalVersion} → v{res.LatestVersion}");
+            }
+            else
+            {
+                SimpleAppUpdateBanner.Visibility = Visibility.Collapsed;
+                TxtAppUpdateStatus.Text = $"Установлена актуальная версия ZapretHub (v{res.LocalVersion}).";
+            }
+        }
+        catch { }
+    }
+
+    private async void BtnCheckAppUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCheckAppUpdate.IsEnabled = false;
+        try
+        {
+            TxtAppUpdateStatus.Text = "Проверяю последний релиз ALEHANDROid/ZapretHub...";
+            var res = await AppUpdaterService.CheckForAppUpdateAsync();
+            _lastAppUpdateCheck = res;
+            if (!string.IsNullOrEmpty(res.Error))
+            {
+                TxtAppUpdateStatus.Text = res.Error;
+                Log(res.Error);
+                return;
+            }
+            TxtAppUpdateInfo.Text = $"Текущая версия: v{res.LocalVersion} • Последняя на GitHub: v{res.LatestVersion}" + (res.HasUpdate ? " (доступно обновление!)" : " (актуальна)");
+            if (res.HasUpdate)
+            {
+                TxtSimpleAppUpdateBanner.Text = $"Доступна новая версия ZapretHub v{res.LatestVersion}";
+                SimpleAppUpdateBanner.Visibility = Visibility.Visible;
+                TxtAppUpdateStatus.Text = $"Доступна v{res.LatestVersion} ({res.ZipName}). SHA-256: {(string.IsNullOrEmpty(res.ZipSha256) ? "отсутствует" : "будет проверен")}.";
+            }
+            else
+            {
+                SimpleAppUpdateBanner.Visibility = Visibility.Collapsed;
+                TxtAppUpdateStatus.Text = $"Установлена последняя версия ZapretHub (v{res.LocalVersion}).";
+            }
+            Log(TxtAppUpdateStatus.Text);
+        }
+        finally { BtnCheckAppUpdate.IsEnabled = true; }
+    }
+
+    private async void BtnAppUpdateInstall_Click(object sender, RoutedEventArgs e)
+    {
+        BtnInstallAppUpdate.IsEnabled = false;
+        BtnSimpleAppUpdate.IsEnabled = false;
+        try
+        {
+            var info = _lastAppUpdateCheck;
+            if (info == null || !string.IsNullOrEmpty(info.Error) || string.IsNullOrEmpty(info.ZipUrl))
+            {
+                info = await AppUpdaterService.CheckForAppUpdateAsync();
+                _lastAppUpdateCheck = info;
+            }
+            if (!string.IsNullOrEmpty(info.Error))
+            {
+                TxtAppUpdateStatus.Text = info.Error;
+                MessageBox.Show(info.Error, "Обновление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!info.HasUpdate)
+            {
+                MessageBox.Show($"У вас уже установлена последняя версия ZapretHub (v{info.LocalVersion}).", "Обновление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var confirm = MessageBox.Show(
+                $"Обновить ZapretHub с v{info.LocalVersion} до v{info.LatestVersion}?\n\nАрхив будет скачан по HTTPS, проверен по SHA-256, после чего приложение перезапустится. Все настройки, data\\ и пользовательские списки сохранятся.",
+                "Обновление ZapretHub",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            var prog = new Progress<string>(msg =>
+            {
+                TxtAppUpdateStatus.Text = msg;
+                TxtSimpleFooter.Text = msg;
+                Log(msg);
+            });
+            var (ok, msg) = await AppUpdaterService.DownloadAndLaunchSelfUpdateAsync(info, prog);
+            TxtAppUpdateStatus.Text = msg;
+            Log(msg);
+            if (ok)
+            {
+                ExitApp();
+            }
+            else
+            {
+                MessageBox.Show(msg, "Обновление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            BtnInstallAppUpdate.IsEnabled = true;
+            BtnSimpleAppUpdate.IsEnabled = true;
+        }
     }
 
     private void BtnGoToUpdates_Click(object sender, RoutedEventArgs e)
