@@ -1,0 +1,27 @@
+name: Баг в приложении
+description: Ошибка интерфейса, сбой запуска, утечка процессов или проблема автообновления.
+title: "[Баг] "
+labels: [ "bug" ]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      placeholder: "Что пошло не так?"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Запустить ZapretHub...
+        2. Нажать...
+        3. Получить...
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Обезличенный отчёт из ZapretHub (Диагностика → «Скопировать отчёт»)
+      render: markdown

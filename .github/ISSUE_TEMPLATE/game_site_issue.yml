@@ -1,0 +1,30 @@
+name: Не работает игра или сайт
+description: Сообщить о блокировке, ошибке входа (tapir, nightingale, HTTP 451) или проблемах с видео/стримами.
+title: "[Игра/Сайт] "
+labels: [ "connectivity" ]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Игра или сайт
+      placeholder: "Например: Back 4 Blood, Marathon, Kick, ChatGPT..."
+    validations:
+      required: true
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер и регион (по желанию)
+      placeholder: "Например: Ростелеком, Москва"
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Что происходит / текст или код ошибки
+      placeholder: "Например: бесконечная загрузка, HTTP 451, tapir, nightingale, зависает после 16-20 КБ..."
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Обезличенный отчёт из ZapretHub (Диагностика → «Скопировать отчёт»)
+      description: Не прикладывайте личные IP, пути к папкам и конфиги прокси — кнопка копирует безопасную сводку автоматически.
+      render: markdown

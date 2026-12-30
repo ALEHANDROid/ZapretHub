@@ -1960,6 +1960,44 @@ public partial class MainWindow : Window
         finally { BtnCheckDns.IsEnabled = true; }
     }
 
+    private async void BtnCopyAnonReport_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCopyAnonReport.IsEnabled = false;
+        try
+        {
+            Log("Собираю обезличенный отчёт диагностики...");
+            var dir = _settings.ZapretDir;
+            var probes = GridDiagProbe.ItemsSource as IEnumerable<ProbeResult> ?? GridOverviewProbe.ItemsSource as IEnumerable<ProbeResult>;
+            var conflicts = GridConflicts.ItemsSource as IEnumerable<ConflictItem> ?? await Task.Run(() => DiagnosticsService.ScanConflicts(dir));
+            var dns = await DnsGuardService.CheckDnsHealthAsync();
+            var report = await Task.Run(() => DiagnosticsService.BuildAnonymizedReport(dir, dns, probes, _detectedGames, conflicts));
+            System.Windows.Clipboard.SetText(report);
+            Log("Обезличенный отчёт скопирован в буфер обмена (без IP, путей и ключей).");
+            MessageBox.Show(
+                "Обезличенный отчёт скопирован в буфер обмена!\nВставьте его в шаблон Issue на GitHub.",
+                "Отчёт готов",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Не удалось скопировать отчёт: {ex.Message}", "Отчёт", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { BtnCopyAnonReport.IsEnabled = true; }
+    }
+
+    private void BtnReportIssue_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("https://github.com/ALEHANDROid/ZapretHub/issues/new/choose") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Не удалось открыть браузер: {ex.Message}", "Обратная связь", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private async void BtnEnableXboxDoh_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureAdminForAction()) return;

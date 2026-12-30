@@ -458,4 +458,91 @@ public static class DiagnosticsService
         var idx = line.IndexOf(':');
         return idx >= 0 ? line[(idx + 1)..].Trim() : line;
     }
+
+    private static readonly HashSet<string> PublicSafeIps = new(StringComparer.Ordinal)
+    {
+        "111.88.96.54", "111.88.96.55", "87.228.47.197", "1.1.1.1", "8.8.8.8", "8.8.4.4", "127.0.0.1", "203.0.113.113"
+    };
+
+    private static string ScrubSensitiveText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        // Scrub Windows paths (drive letters / UNC)
+        var s = Regex.Replace(text, @"[A-Za-z]:\\[^\s,;)'""]+", "<path>");
+        // Scrub IPv4 except known public DNS / loopback / RFC5737 stubs
+        s = Regex.Replace(s, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", m =>
+            PublicSafeIps.Contains(m.Value) ? m.Value : "<ip>");
+        return s;
+    }
+
+    public static string BuildAnonymizedReport(
+        string zapretDir,
+        DnsHealthReport? dns,
+        IEnumerable<ProbeResult>? probes,
+        IEnumerable<DetectedGameRow>? games,
+        IEnumerable<ConflictItem>? conflicts)
+    {
+        var st = ZapretServiceManager.GetStatus(zapretDir);
+        var zapVer = ZapretUpdaterService.GetLocalVersion(zapretDir);
+        var sb = new StringBuilder();
+
+        sb.AppendLine("### Окружение");
+        sb.AppendLine($"- ZapretHub: `v{AppUpdaterService.GetCurrentVersion()}` (portable: {(ConfigService.IsPortableMode ? "да" : "нет")})");
+        sb.AppendLine($"- zapret2: `{zapVer}` • Стратегия: `{st.StrategyName}` • Служба: `{st.ServiceState}` • WinDivert: `{st.WinDivertState}`");
+        sb.AppendLine($"- Режимы: `IPSet={st.IpsetMode}` ({st.IpsetCount}) • `GameFilter={st.GameFilterMode}` • `YouTube WS={st.YoutubeWsMode}`");
+        sb.AppendLine($"- ОС: `Windows Build {Environment.OSVersion.Version.Build}` • Права админа: `{(st.IsAdmin ? "да" : "нет")}`");
+        sb.AppendLine($"- Geo-Bypass: `{(KickGeoBypassService.IsRunning ? $"активен ({KickGeoBypassService.EgressLocation})" : "выключен")}` • `usque`: `{(UsqueService.IsRunning ? "активен" : "выключен")}` • `psiphon-core`: `{(PsiphonCoreService.IsConfigured ? "настроен" : "нет")}`");
+
+        if (dns != null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("### DNS / DoH / NRPT (обезличено)");
+            sb.AppendLine($"- Xbox-DNS DoH настроен: `{(dns.IsXboxDohConfigured ? "да" : "нет")}`");
+            sb.AppendLine($"- Перехват UDP/53 провайдером: `{(dns.PlainDnsHijacked ? "да" : "нет")}`");
+            sb.AppendLine($"- SmartDNS маршрут signon2: `{(dns.MarathonSignonViaSmartDns ? "да" : "нет")}`");
+            sb.AppendLine($"- Глобальное правило NRPT (VPN override): `{(dns.NrptOverrideActive ? "да" : "нет")}`");
+        }
+
+        if (conflicts != null)
+        {
+            var issues = conflicts.Where(c => c.Severity is "ERROR" or "WARN").ToList();
+            if (issues.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("### Конфликты");
+                foreach (var c in issues.Take(12))
+                    sb.AppendLine($"- `[{c.Severity}]` {ScrubSensitiveText(c.Name)}: {ScrubSensitiveText(c.Status)}");
+            }
+        }
+
+        if (probes != null)
+        {
+            var pList = probes.ToList();
+            if (pList.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("### Живые пробы");
+                foreach (var p in pList.Take(25))
+                    sb.AppendLine($"- `{p.Key}`: `{p.Status}` (HTTP `{p.HttpCode}`, {p.BytesText}, {p.LatencyText})");
+            }
+        }
+
+        if (games != null)
+        {
+            // Include only known signature games to avoid listing arbitrary private software
+            var matched = games.Where(g => g.Signature != null).ToList();
+            if (matched.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("### Игры (только известные профили)");
+                foreach (var g in matched.Take(20))
+                {
+                    var fails = g.FailedTargets.Count > 0 ? $" — {ScrubSensitiveText(string.Join(", ", g.FailedTargets.Take(3)))}" : "";
+                    sb.AppendLine($"- **{g.Name}**: `{g.StatusCode}` ({g.StatusText}, {g.CoverageText}){fails}");
+                }
+            }
+        }
+
+        return sb.ToString().TrimEnd();
+    }
 }

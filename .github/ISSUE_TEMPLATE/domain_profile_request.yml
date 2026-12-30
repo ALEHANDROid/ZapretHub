@@ -1,0 +1,24 @@
+name: Добавить домен или профиль игры
+description: Предложить новый домен для Smart Geo-Bypass / списков или профиль популярной игры.
+title: "[Предложение] "
+labels: [ "enhancement" ]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Название сервиса или игры
+      placeholder: "Например: Название игры / сайта"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Домены / порты / античит (если известны)
+      placeholder: "Домены (без https://), тип блокировки (DPI / DNS / гео), античит..."
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Зачем это нужно / помог ли обход вручную
+      placeholder: "Например: добавление domain.com в list-general-user.txt / Geo-Bypass решило проблему."

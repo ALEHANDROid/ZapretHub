@@ -1,11 +1,11 @@
-# ZapretHub v1.5.5
+# ZapretHub v1.5.6
 
 Лёгкое автономное нативное приложение (**Windows 10/11 x64**, `.NET 10 WPF`, без Electron и сторонних NuGet-зависимостей) для обхода DPI/ТСПУ, DNS-перехвата и региональных ограничений в один клик.
 
 > **📖 [Подробное руководство по настройке со скриншотами всех вкладок («Расширенный» режим)](docs/GUIDE.md)**
 
 <p align="center">
-  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.5 — Простой режим" width="320" />
+  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.6 — Простой режим" width="320" />
 </p>
 
 ## Возможности
@@ -22,7 +22,7 @@
   - *Настройки zapret* (`IPSet loaded/any/none`, проверка CIDR, `GameFilter`, `YouTube WS`, фейк-пакеты, автообновление ядра `zapret2` с SHA-256 и оффлайн `.zip`);
   - *Списки и игры* (редактор hostlist/ipset, автопоиск и исправление пересечений, бэкапы);
   - *Мои игры* (автосканирование Steam/Epic/EA/Roblox/Marathon/Back 4 Blood/BF6/Fortnite, детектор геоблока `HTTP 451` и конфликтов `NRPT/VPN`, проверка портов и DNS, исправление в 1 клик);
-  - *Диагностика* (живой тест с детектором **FREEZE 16–20 КБ**, сканер системных конфликтов, проверка DNS/DoH и откат);
+  - *Диагностика* (живой тест с детектором **FREEZE 16–20 КБ**, сканер системных конфликтов и NRPT, проверка DNS/DoH и откат, **кнопка «Скопировать отчёт (без личных данных)»** и переход к шаблонам Issue);
   - *Гибрид / VPN* (Cloudflare WARP Proxy/DoH/MASQUE `h2-only`, обнаружение AmneziaVPN/OpenVPN, Split-Proxy `sing-box` с DPAPI-шифрованием URI);
   - *Спасение (Tor)* (автокаскад восстановления, встроенный Tor с Snowflake/obfs4/meek/webtunnel, Kick Smart Split-PAC, Psiphon, opt-in подписки, оффлайн-справочник).
 - **Резервное расширение:** в [`extensions/kick-bypass/`](extensions/kick-bypass/) лежит лёгкое открытое MV3-расширение (без сторонних серверов и обфускации) для прямых эфиров Kick без Psiphon. При включённом ZapretHub v1.5.1 его установка не требуется.
@@ -45,3 +45,8 @@ dotnet build src\ZapretHub\ZapretHub.csproj -c Release
 - [Tor Expert Bundle](https://www.torproject.org/download/tor/)
 - [Psiphon 3](https://psiphon.ca/)
 - [Diniboy1123/usque](https://github.com/Diniboy1123/usque) v5.0.0 — лицензия **MIT** (`core/usque-LICENSE.txt`)
+
+## Прозрачность и обратная связь
+- **Воспроизводимая сборка (CI):** каждый тег `v*.*.*` автоматически собирает `ZapretHub.exe` и `ZapretHub.exe.sha256` через GitHub Actions (`.github/workflows/release.yml`).
+- **Сообщить о проблеме / предложить домен или профиль игры:** [GitHub Issues](https://github.com/ALEHANDROid/ZapretHub/issues/new/choose) (шаблоны с обезличенным отчётом из вкладки *Диагностика*).
+- **Вопросы и обсуждения:** [GitHub Discussions](https://github.com/ALEHANDROid/ZapretHub/discussions).

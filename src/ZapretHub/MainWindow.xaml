@@ -155,7 +155,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
           <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.5 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.6 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
@@ -594,6 +594,19 @@
                   </DataGrid.Columns>
                 </DataGrid>
               </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="BtnCopyAnonReport" Style="{StaticResource PrimaryBtn}" Content="📋 Скопировать отчёт (без личных данных)" Margin="0,0,8,0" Click="BtnCopyAnonReport_Click"/>
+                  <Button x:Name="BtnReportIssue" Style="{StaticResource SecondaryBtn}" Content="🐞 Сообщить о проблеме" Click="BtnReportIssue_Click"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Обратная связь и отчёт диагностики" FontSize="14" FontWeight="SemiBold"/>
+                  <TextBlock Text="Отчёт НЕ содержит ваши IP, пути к папкам, имена адаптеров, логины и ключи прокси." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
             </Border>
           </StackPanel>
 
