@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZapretHub</string>
+    <string name="settings_title">Настройки обхода</string>
+    <string name="apps_title">Приложения и исключения</string>
+    <string name="tile_label">ZapretHub</string>
+    <string name="tile_on">Активен</string>
+    <string name="tile_off">Выкл.</string>
+    <string name="notif_channel_name">ZapretHub VPN</string>
+    <string name="notif_channel_desc">Локальный обход DPI и SmartDNS для игр Supercell</string>
+    <string name="action_stop">Стоп</string>
+</resources>

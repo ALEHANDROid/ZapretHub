@@ -39,6 +39,13 @@
   - *Спасение (Tor)* (автокаскад восстановления, встроенный Tor с Snowflake/obfs4/meek/webtunnel, Kick Smart Split-PAC, Psiphon, opt-in подписки, оффлайн-справочник).
 - **Резервное расширение:** в [`extensions/kick-bypass/`](extensions/kick-bypass/) лежит лёгкое открытое MV3-расширение (без сторонних серверов и обфускации) для прямых эфиров Kick без Psiphon. При включённом ZapretHub v1.5.1 его установка не требуется.
 
+## Android-версия (Supercell + DPI)
+В папке [`android/`](android/) добавлена мобильная версия **ZapretHub Android v1.0.0** (Kotlin + Material 3, Android 10+, **без root**):
+- **Обход региональной блокировки всех 7 игр Supercell** (`Brawl Stars`, `Clash Royale`, `Clash of Clans`, `Hay Day`, `Boom Beach`, `Squad Busters`, `mo.co`) через встроенный шифрованный **Xbox-DNS DoH** (`https://xbox-dns.ru/dns-query`, прямые bootstrap-IP с проверкой TLS/SNI).
+- **Обход DPI без смены IP** (`hufrea/byedpi` `ciadpi v0.17.3` + `heiher/hev-socks5-tunnel v2.21.0`, обе библиотеки под лицензией MIT, поддержка страниц 16 KB для Android 15/16).
+- **Per-App маршрутизация** (российские банки, Госуслуги, Ozon/WB, `.ru` автоматически идут напрямую), плитка быстрых настроек в шторке и проверка Supercell DNS прямо из приложения.
+- Автоматическая сборка APK в GitHub Actions: [`.github/workflows/android.yml`](.github/workflows/android.yml) (артефакт `ZapretHub-Android.apk` и релизы по тегам `android-v*.*.*`). Подробнее — в [`android/README.md`](android/README.md).
+
 ## Готовая сборка
 Скачайте `ZapretHub-Portable.zip` из раздела **Releases** (включает self-contained `.NET 10`, `zapret2`, `Tor Expert Bundle + lyrebird`, официальный `psiphon3.exe`, портативный `usque.exe` и `extensions/kick-bypass/`).
 

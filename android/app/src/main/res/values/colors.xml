@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0B0F17</color>
+    <color name="bg_sidebar">#101622</color>
+    <color name="bg_card">#141C2B</color>
+    <color name="bg_card_alt">#1A2436</color>
+    <color name="border_dark">#26344B</color>
+    <color name="accent">#6366F1</color>
+    <color name="accent_soft">#1E2942</color>
+    <color name="success">#10B981</color>
+    <color name="success_bg">#0D3326</color>
+    <color name="warning">#F59E0B</color>
+    <color name="warning_bg">#2B1E10</color>
+    <color name="danger">#F43F5E</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_muted">#94A3B8</color>
+    <color name="white">#FFFFFF</color>
+</resources>

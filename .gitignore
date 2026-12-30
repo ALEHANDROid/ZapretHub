@@ -24,6 +24,17 @@ tor-state/
 utils/backup-zaphub/
 utils/test results/
 
+# Android build artifacts & compiled native binaries (built in CI)
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
 # OS / editor noise
 .vs/
 .vscode/
