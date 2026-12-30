@@ -1,19 +1,20 @@
-# ZapretHub v1.5.4
+# ZapretHub v1.5.5
 
 Лёгкое автономное нативное приложение (**Windows 10/11 x64**, `.NET 10 WPF`, без Electron и сторонних NuGet-зависимостей) для обхода DPI/ТСПУ, DNS-перехвата и региональных ограничений в один клик.
 
 > **📖 [Подробное руководство по настройке со скриншотами всех вкладок («Расширенный» режим)](docs/GUIDE.md)**
 
 <p align="center">
-  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.4 — Простой режим" width="320" />
+  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.5 — Простой режим" width="320" />
 </p>
 
 ## Возможности
 - **Простой режим (по умолчанию):** одна большая кнопка **«ВКЛЮЧИТЬ»** автоматически:
   - применяет Golden Profile для `zapret2` (`general (EXP)`, `IPSet=none`, `GameFilter=udp`, списки игр и стриминга, исключения Bungie/Marathon, профиль Back 4 Blood);
   - проверяет и включает зашифрованный **Xbox-DNS DoH** (`111.88.96.54 / 111.88.96.55`, `https://xbox-dns.ru/dns-query`) против подмены UDP/53;
-  - запускает **Smart Geo-Bypass Split-PAC** (цепочка **`встроенный usque HTTP/2 → Psiphon`** либо Cloudflare WARP Desktop → Psiphon, без отдельной установки WARP) — открывает **Kick (`slots/casino`, VOD), Miro, OpenAI/ChatGPT, Claude/Anthropic, Gemini, Notion, Canva, Perplexity, Grok, Cursor, ElevenLabs, DeepL, Spotify, Patreon, Netflix, Instagram**, при этом видеопоток `1080p60` (`stream.kick.com`, `*.live-video.net`), YouTube 4K, Twitch, Discord, `.ru` и все игры идут **напрямую** на полной скорости;
+  - запускает **Smart Geo-Bypass Split-PAC** (цепочка **`встроенный usque HTTP/2 → скрытый psiphon3.exe`**, либо полностью headless **`psiphon-tunnel-core` + `data\psiphon.config`** в BYOC-режиме; без всплывающего окна Psiphon и без отдельной установки WARP) — открывает **Kick (`slots/casino`, VOD), Miro, OpenAI/ChatGPT, Claude/Anthropic, Gemini, Notion, Canva, Perplexity, Grok, Cursor, ElevenLabs, DeepL, Spotify, Patreon, Netflix, Instagram**, при этом видеопоток `1080p60` (`stream.kick.com`, `*.live-video.net`), YouTube 4K, Twitch, Discord, `.ru` и все игры идут **напрямую** на полной скорости;
   - автоматически проверяет новые версии **ZapretHub** на GitHub (HTTPS + обязательный SHA-256 + Zip-Slip).
+  - оптимизирован под минимальную нагрузку (`v1.5.5`): `0` опросных потоков IPC (`RegisterWaitForSingleObject`), вынос проверок в `Task.Run`, замороженные кисти WPF, `[GeneratedRegex]`, потоковый `File.ReadLines`, переиспользуемый `HttpClient`, защита от deadlock в логах Tor и неблокирующий GC при сворачивании в трей.
   - проверяет статус в 3 понятных категориях (*Видео и стримы*, *Онлайн-игры*, *Веб-сайты и сервисы*) и показывает авто-баннер при проблемах с обнаруженными играми.
 - **Автоперепривязка служб при переносе папки:** если перенести `ZapretHub-Portable` в другую директорию, при старте с правами администратора службы `zapret` и драйвер ядра `WinDivert` автоматически пересоздаются на новый путь.
 - **Расширенный режим (8 вкладок):**

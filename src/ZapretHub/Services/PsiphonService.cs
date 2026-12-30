@@ -6,9 +6,16 @@ namespace ZapretHub.Services;
 
 public static class PsiphonService
 {
+    private static readonly object Sync = new();
     private static Process? _proc;
 
-    public static bool IsRunning => _proc is { HasExited: false };
+    public static bool IsRunning
+    {
+        get
+        {
+            lock (Sync) return _proc is { HasExited: false };
+        }
+    }
 
     public static string FindPsiphonExe(string customPath)
     {
@@ -36,8 +43,9 @@ public static class PsiphonService
         if (string.IsNullOrEmpty(exe))
             throw new FileNotFoundException("Psiphon не найден. Положите официальный psiphon3.exe в папку core\\ или укажите путь вручную.");
 
-        // Ensure Kick-only split-PAC instance is stopped and full system proxy mode is restored.
+        // Ensure Kick-only split-PAC instance and any previous manual Psiphon instance are stopped cleanly.
         KickGeoBypassService.Stop();
+        Stop();
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Psiphon3");
@@ -46,21 +54,32 @@ public static class PsiphonService
         }
         catch { }
 
-        _proc = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! });
+        var proc = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! });
+        lock (Sync) _proc = proc;
         return $"Psiphon запущен: {exe}";
     }
 
     public static void Stop()
     {
+        Process? procToKill;
+        lock (Sync)
+        {
+            procToKill = _proc;
+            _proc = null;
+        }
+        if (procToKill == null) return;
         try
         {
-            if (_proc is { HasExited: false }) _proc.Kill(true);
+            if (!procToKill.HasExited)
+            {
+                procToKill.Kill(true);
+                procToKill.WaitForExit(1500);
+            }
         }
         catch { }
         finally
         {
-            _proc?.Dispose();
-            _proc = null;
+            procToKill.Dispose();
         }
     }
 }

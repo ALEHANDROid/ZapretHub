@@ -444,7 +444,7 @@ public static class DiagnosticsService
             UseShellExecute = true,
             Verb = "runas"
         };
-        Process.Start(psi);
+        using var p = Process.Start(psi);
     }
 
     private static string GetServiceState(string name)

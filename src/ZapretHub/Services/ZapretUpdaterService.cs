@@ -89,8 +89,9 @@ public static class ZapretUpdaterService
         {
             try
             {
-                using var client = CreateHttpClient(TimeSpan.FromSeconds(12));
-                var json = await client.GetStringAsync(apiUrl, ct);
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                reqCts.CancelAfter(TimeSpan.FromSeconds(12));
+                var json = await SharedClient.GetStringAsync(apiUrl, reqCts.Token);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
@@ -185,11 +186,12 @@ public static class ZapretUpdaterService
         try
         {
             progress?.Report($"Скачиваю {info.ZipName}...");
-            using (var client = CreateHttpClient(TimeSpan.FromSeconds(90)))
+            using (var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                await using var stream = await client.GetStreamAsync(info.ZipUrl, ct);
+                dlCts.CancelAfter(TimeSpan.FromSeconds(90));
+                await using var stream = await SharedClient.GetStreamAsync(info.ZipUrl, dlCts.Token);
                 await using var fs = File.Create(tempZip);
-                await stream.CopyToAsync(fs, ct);
+                await stream.CopyToAsync(fs, dlCts.Token);
             }
 
             if (!string.IsNullOrWhiteSpace(info.ZipSha256))
@@ -288,8 +290,9 @@ public static class ZapretUpdaterService
     {
         try
         {
-            using var client = CreateHttpClient(TimeSpan.FromSeconds(25));
-            var remoteRaw = await client.GetStringAsync(IpsetServiceUrl, ct);
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(25));
+            var remoteRaw = await SharedClient.GetStringAsync(IpsetServiceUrl, reqCts.Token);
 
             var merged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ordered = new List<string>();
@@ -417,11 +420,13 @@ public static class ZapretUpdaterService
         return !string.Equals(localVer.Trim(), remoteVer.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static HttpClient CreateHttpClient(TimeSpan timeout)
+    private static readonly HttpClient SharedClient = CreateSharedClient();
+
+    private static HttpClient CreateSharedClient()
     {
-        var handler = new HttpClientHandler { AllowAutoRedirect = true };
-        var client = new HttpClient(handler) { Timeout = timeout };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.1 (+https://github.com/Flowseal/zapret-discord-youtube)");
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = true, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.5 (+https://github.com/Flowseal/zapret-discord-youtube)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }

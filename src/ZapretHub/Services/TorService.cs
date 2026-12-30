@@ -6,10 +6,13 @@ using System.Text.RegularExpressions;
 
 namespace ZapretHub.Services;
 
-public sealed class TorService
+public sealed partial class TorService
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private Process? _torProcess;
+
+    [GeneratedRegex(@"Bootstrapped\s+(\d+)%(?:\s*\(([^)]+)\))?:\s*(.+)$")]
+    private static partial Regex BootstrapRegex();
 
     public bool IsRunning => _torProcess is { HasExited: false };
     public int BootstrapPercent { get; private set; }
@@ -202,7 +205,7 @@ public sealed class TorService
     {
         if (string.IsNullOrWhiteSpace(line)) return;
         LogReceived?.Invoke(line);
-        var m = Regex.Match(line, @"Bootstrapped\s+(\d+)%(?:\s*\(([^)]+)\))?:\s*(.+)$");
+        var m = BootstrapRegex().Match(line);
         if (m.Success && int.TryParse(m.Groups[1].Value, out var pct))
         {
             BootstrapPercent = pct;

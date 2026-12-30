@@ -16,7 +16,8 @@ public partial class App : System.Windows.Application
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showEvent;
     private EventWaitHandle? _exitEvent;
-    private CancellationTokenSource? _ipcCts;
+    private RegisteredWaitHandle? _showWaitHandle;
+    private RegisteredWaitHandle? _exitWaitHandle;
 
     public static event Action? ShowWindowRequested;
     public static event Action? ExitRequested;
@@ -77,37 +78,34 @@ public partial class App : System.Windows.Application
 
     private void StartIpcListeners()
     {
-        _ipcCts = new CancellationTokenSource();
         try { _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName); } catch { }
         try { _exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName); } catch { }
 
-        var token = _ipcCts.Token;
         if (_showEvent != null)
         {
-            var ev = _showEvent;
-            _ = Task.Run(() =>
-            {
-                while (!token.IsCancellationRequested)
+            _showWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _showEvent,
+                static (_, timedOut) =>
                 {
-                    if (ev.WaitOne(400))
+                    if (!timedOut)
                         Current?.Dispatcher.BeginInvoke(() => ShowWindowRequested?.Invoke());
-                }
-            }, token);
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
         }
         if (_exitEvent != null)
         {
-            var ev = _exitEvent;
-            _ = Task.Run(() =>
-            {
-                while (!token.IsCancellationRequested)
+            _exitWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _exitEvent,
+                static (_, timedOut) =>
                 {
-                    if (ev.WaitOne(400))
-                    {
+                    if (!timedOut)
                         Current?.Dispatcher.BeginInvoke(() => ExitRequested?.Invoke());
-                        break;
-                    }
-                }
-            }, token);
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: true);
         }
     }
 
@@ -123,7 +121,10 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        try { _ipcCts?.Cancel(); } catch { }
+        try { _showWaitHandle?.Unregister(null); } catch { }
+        try { _exitWaitHandle?.Unregister(null); } catch { }
+        _showWaitHandle = null;
+        _exitWaitHandle = null;
         try { _showEvent?.Dispose(); } catch { }
         try { _exitEvent?.Dispose(); } catch { }
         try { _instanceMutex?.ReleaseMutex(); } catch { }

@@ -116,8 +116,7 @@ public static class ListsService
         if (!File.Exists(path)) return (0, 0, 0, 0);
 
         int v4 = 0, v6 = 0, bad = 0;
-        var lines = File.ReadAllLines(path, Encoding.UTF8);
-        foreach (var raw in lines)
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
         {
             var l = raw.Trim();
             if (string.IsNullOrEmpty(l)) continue;
@@ -200,7 +199,7 @@ public static class ListsService
             throw new InvalidOperationException("Сначала переключите IPSet Filter в режим loaded.");
 
         var path = Path.Combine(zapretDir, "lists", "ipset-all.txt");
-        var lines = File.ReadAllLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lines = File.ReadLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!lines.Add(cidr)) return;
 
         ZapretServiceManager.BackupFileOnce(zapretDir, path);
@@ -215,7 +214,7 @@ public static class ListsService
 
         var path = Path.Combine(zapretDir, "lists", "ipset-exclude-user.txt");
         var lines = File.Exists(path)
-            ? File.ReadAllLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ? File.ReadLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!lines.Add(cidr)) return;
 
@@ -298,12 +297,31 @@ public static class ListsService
         AddDomainToListFile(zapretDir, "list-exclude-user.txt", domain);
     }
 
-    public static bool IsDomainExcluded(string zapretDir, string domain)
+    public static HashSet<string> GetExcludedDomains(string zapretDir)
     {
-        var exc = ReadDomainSet(Path.Combine(zapretDir, "lists", "list-exclude.txt"))
-            .Union(ReadDomainSet(Path.Combine(zapretDir, "lists", "list-exclude-user.txt")), StringComparer.OrdinalIgnoreCase);
-        return exc.Contains(domain.Trim().ToLowerInvariant());
+        var set = ReadDomainSet(Path.Combine(zapretDir, "lists", "list-exclude.txt"));
+        set.UnionWith(ReadDomainSet(Path.Combine(zapretDir, "lists", "list-exclude-user.txt")));
+        return set;
     }
+
+    public static HashSet<string> GetExcludedCidrs(string zapretDir)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in new[] { "ipset-exclude.txt", "ipset-exclude-user.txt" })
+        {
+            var path = Path.Combine(zapretDir, "lists", file);
+            if (!File.Exists(path)) continue;
+            foreach (var line in File.ReadLines(path, Encoding.UTF8))
+            {
+                var trimmed = line.Trim();
+                if (!string.IsNullOrEmpty(trimmed)) set.Add(trimmed);
+            }
+        }
+        return set;
+    }
+
+    public static bool IsDomainExcluded(string zapretDir, string domain)
+        => GetExcludedDomains(zapretDir).Contains(domain.Trim().ToLowerInvariant());
 
     private static void AddDomainToListFile(string zapretDir, string fileName, string domain)
     {
@@ -328,7 +346,7 @@ public static class ListsService
         var list = new List<(string, string)>();
         if (!File.Exists(path)) return list;
 
-        foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
         {
             var m = Regex.Match(raw, @"^\s*(\w+)\s*=\s*""(.+)""\s*$");
             if (!m.Success) continue;
@@ -344,7 +362,7 @@ public static class ListsService
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!File.Exists(path)) return set;
-        foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
+        foreach (var raw in File.ReadLines(path, Encoding.UTF8))
         {
             var l = raw.Trim();
             if (string.IsNullOrEmpty(l) || l.StartsWith('#')) continue;

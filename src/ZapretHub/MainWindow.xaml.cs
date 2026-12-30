@@ -34,6 +34,26 @@ public partial class MainWindow : Window
     private List<DetectedGameRow> _detectedGames = new();
     private bool _kickAutoStartAttempted;
     private bool _kickAutoStartInFlight;
+    private CancellationTokenSource? _dnsRefreshCts;
+    private readonly Action _exitRequestedHandler;
+    private readonly Action<string> _kickStatusHandler;
+
+    private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
+    private static SolidColorBrush GetFrozenBrush(byte r, byte g, byte b)
+    {
+        var key = ((uint)r << 16) | ((uint)g << 8) | b;
+        if (BrushCache.TryGetValue(key, out var brush)) return brush;
+        brush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        brush.Freeze();
+        BrushCache[key] = brush;
+        return brush;
+    }
+
+    private static SolidColorBrush GetFrozenBrush(string hex)
+    {
+        var c = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+        return GetFrozenBrush(c.R, c.G, c.B);
+    }
 
     public MainWindow()
     {
@@ -42,26 +62,10 @@ public partial class MainWindow : Window
 
         InitTrayIcon();
         LoadInitialUi();
-        App.ShowWindowRequested += ShowFromTray;
-        App.ExitRequested += () => Dispatcher.Invoke(ExitApp);
-        _torService.BootstrapChanged += (pct, text) => Dispatcher.Invoke(() =>
+        _exitRequestedHandler = () => Dispatcher.BeginInvoke(ExitApp);
+        _kickStatusHandler = status => Dispatcher.BeginInvoke(() =>
         {
-            BarTorBootstrap.Value = pct;
-            TxtTorStatus.Text = text;
-            if (_settings.SimpleMode && _torService.IsRunning)
-            {
-                TxtSimpleSubline.Text = pct >= 100
-                    ? "Резервный канал активен (прокси 127.0.0.1:9080)"
-                    : $"Подключаю резервный канал ({pct}%)...";
-            }
-        });
-        _torService.LogReceived += line => Dispatcher.Invoke(() =>
-        {
-            if (line.Contains("Bootstrapped", StringComparison.OrdinalIgnoreCase) || line.Contains("[err]", StringComparison.OrdinalIgnoreCase) || line.Contains("[warn]", StringComparison.OrdinalIgnoreCase))
-                TxtTorStatus.Text = line;
-        });
-        KickGeoBypassService.StatusChanged += status => Dispatcher.BeginInvoke(() =>
-        {
+            if (_exiting) return;
             if (TxtKickBypassStatus != null) TxtKickBypassStatus.Text = status;
             if (_settings.SimpleMode && !_kickAutoStartInFlight && !PsiphonService.IsRunning && !_torService.IsRunning)
             {
@@ -71,6 +75,27 @@ public partial class MainWindow : Window
                 }
             }
         });
+        App.ShowWindowRequested += ShowFromTray;
+        App.ExitRequested += _exitRequestedHandler;
+        _torService.BootstrapChanged += (pct, text) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_exiting) return;
+            BarTorBootstrap.Value = pct;
+            TxtTorStatus.Text = text;
+            if (_settings.SimpleMode && _torService.IsRunning)
+            {
+                TxtSimpleSubline.Text = pct >= 100
+                    ? "Резервный канал активен (прокси 127.0.0.1:9080)"
+                    : $"Подключаю резервный канал ({pct}%)...";
+            }
+        });
+        _torService.LogReceived += line => Dispatcher.BeginInvoke(() =>
+        {
+            if (_exiting) return;
+            if (line.Contains("Bootstrapped", StringComparison.OrdinalIgnoreCase) || line.Contains("[err]", StringComparison.OrdinalIgnoreCase) || line.Contains("[warn]", StringComparison.OrdinalIgnoreCase))
+                TxtTorStatus.Text = line;
+        });
+        KickGeoBypassService.StatusChanged += _kickStatusHandler;
         _isInitialized = true;
 
         Loaded += async (_, _) =>
@@ -177,8 +202,9 @@ public partial class MainWindow : Window
 
     private void ShowFromTray()
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
+            if (_exiting) return;
             Show();
             WindowState = WindowState.Normal;
             Activate();
@@ -189,9 +215,16 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        App.ShowWindowRequested -= ShowFromTray;
+        App.ExitRequested -= _exitRequestedHandler;
+        KickGeoBypassService.StatusChanged -= _kickStatusHandler;
+        try { _dnsRefreshCts?.Cancel(); } catch { }
+        try { _dnsRefreshCts?.Dispose(); } catch { }
+        _dnsRefreshCts = null;
         VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
         _torService.Stop(_torSetSysProxy);
         KickGeoBypassService.Stop();
+        PsiphonCoreService.Stop();
         UsqueService.Stop();
         PsiphonService.Stop();
         if (_trayIcon != null)
@@ -229,18 +262,10 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    [DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
-
     private static void TrimMemory()
     {
-        try
-        {
-            GC.Collect(2, GCCollectionMode.Optimized, false);
-            GC.WaitForPendingFinalizers();
-            SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
-        }
-        catch { }
+        // Non-blocking Gen2 optimization only when hidden in tray (avoids pagefile thrashing and UI freezes).
+        try { GC.Collect(2, GCCollectionMode.Optimized, blocking: false); } catch { }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -275,7 +300,7 @@ public partial class MainWindow : Window
         }
         old?.Dispose();
 
-        LogoDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(color.R, color.G, color.B));
+        LogoDot.Fill = GetFrozenBrush(color.R, color.G, color.B);
     }
 
     private void ApplyUiMode(bool simple, bool save = true)
@@ -337,8 +362,8 @@ public partial class MainWindow : Window
             "busy" => ("#33260F", "#F59E0B"),
             _ => ("#162033", "#334155")
         };
-        PowerGlowRing.Fill = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(ringFill));
-        PowerGlowRing.Stroke = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(ringStroke));
+        PowerGlowRing.Fill = GetFrozenBrush(ringFill);
+        PowerGlowRing.Stroke = GetFrozenBrush(ringStroke);
         TxtSimplePowerLabel.Text = label;
         TxtSimpleHeadline.Text = headline;
         TxtSimpleSubline.Text = subline;
@@ -348,27 +373,27 @@ public partial class MainWindow : Window
     {
         if (total == 0)
         {
-            dot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(100, 116, 139));
+            dot.Fill = GetFrozenBrush(100, 116, 139);
             txt.Text = "—";
             return;
         }
         if (ok == total)
         {
-            dot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 185, 129));
+            dot.Fill = GetFrozenBrush(16, 185, 129);
             txt.Text = "Работает";
-            txt.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(110, 231, 183));
+            txt.Foreground = GetFrozenBrush(110, 231, 183);
         }
         else if (ok > 0)
         {
-            dot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 158, 11));
+            dot.Fill = GetFrozenBrush(245, 158, 11);
             txt.Text = $"Частично ({ok}/{total})";
-            txt.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(252, 211, 77));
+            txt.Foreground = GetFrozenBrush(252, 211, 77);
         }
         else
         {
-            dot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(244, 63, 94));
+            dot.Fill = GetFrozenBrush(244, 63, 94);
             txt.Text = "Не отвечает";
-            txt.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(253, 164, 175));
+            txt.Foreground = GetFrozenBrush(253, 164, 175);
         }
     }
 
@@ -442,7 +467,6 @@ public partial class MainWindow : Window
             {
                 _ = AutoEnsureKickBypassAsync();
             }
-            TrimMemory();
         }
     }
 
@@ -758,10 +782,17 @@ public partial class MainWindow : Window
 
     private async Task RefreshDnsHealthUiAsync()
     {
+        var oldCts = _dnsRefreshCts;
+        var cts = new CancellationTokenSource();
+        _dnsRefreshCts = cts;
+        try { oldCts?.Cancel(); } catch { }
+        try { oldCts?.Dispose(); } catch { }
+
         try
         {
             TxtDnsHealthSummary.Text = "Проверяю перехват DNS и DoH (Xbox-DNS)...";
-            var rep = await DnsGuardService.CheckDnsHealthAsync();
+            var rep = await DnsGuardService.CheckDnsHealthAsync(cts.Token);
+            if (cts.IsCancellationRequested) return;
             var adapter = string.IsNullOrWhiteSpace(rep.ActiveAdapterName) ? "не найден" : rep.ActiveAdapterName;
             var curDns = rep.CurrentAdapterDns.Length > 0 ? string.Join(", ", rep.CurrentAdapterDns) : "авто/нет";
             TxtDnsHealthSummary.Text = $"{rep.Summary}  •  Адаптер: {adapter} ({curDns})";
@@ -770,20 +801,39 @@ public partial class MainWindow : Window
                 : (System.Windows.Media.Brush)FindResource("SuccessBrush");
             TxtDnsHealthDetail.Text = rep.Recommendation;
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            TxtDnsHealthSummary.Text = $"Ошибка проверки DNS: {ex.Message}";
+            if (!cts.IsCancellationRequested)
+                TxtDnsHealthSummary.Text = $"Ошибка проверки DNS: {ex.Message}";
         }
     }
 
     private async Task RefreshAllAsync()
     {
         var dir = _settings.ZapretDir;
+        var customVpn = _settings.CustomVpnPath;
         var portableTag = ConfigService.IsPortableMode ? "  •  Автономный режим" : "";
         TxtHeaderSub.Text = $"Папка zapret2: {dir}{portableTag}";
         TxtZapretDir.Text = dir;
 
-        var st = ZapretServiceManager.GetStatus(dir);
+        // Offload disk/SCM/regex work and run WARP CLI queries concurrently off the UI thread
+        var tLocal = Task.Run(() => (
+            Status: ZapretServiceManager.GetStatus(dir),
+            LocalVer: ZapretUpdaterService.GetLocalVersion(dir),
+            Fakes: ZapretServiceManager.ListFakeFiles(dir),
+            Strategies: ZapretServiceManager.ListStrategies(dir),
+            Reports: DiagnosticsService.LoadTestReports(dir),
+            Conflicts: DiagnosticsService.ScanConflicts(dir)
+        ));
+        var tVpns = VpnHybridService.DetectVpnClientsAsync(customVpn);
+        var tWarpSettings = VpnHybridService.GetWarpSettingsSummaryAsync();
+        await Task.WhenAll(tLocal, tVpns, tWarpSettings);
+
+        var (st, localVer, fakes, strategies, reports, conflicts) = tLocal.Result;
+        var vpns = tVpns.Result;
+        var (wMode, wProto, wMasque) = tWarpSettings.Result;
+
         UpdateAdminBadge(st.IsAdmin);
 
         TxtSvcState.Text = st.ServiceState;
@@ -803,20 +853,17 @@ public partial class MainWindow : Window
         TxtGfUdp.Text = st.GameFilterUdp;
         SelectComboItem(CmbYoutubeWs, st.YoutubeWsMode);
         ChkZapretAutoUpdate.IsChecked = st.CheckUpdatesEnabled;
-        var localVer = ZapretUpdaterService.GetLocalVersion(dir);
         TxtUpdateVersionInfo.Text = _lastUpdateCheck != null && string.IsNullOrEmpty(_lastUpdateCheck.Error)
             ? $"Локальная версия: {localVer} • Последняя на GitHub: {_lastUpdateCheck.LatestVersion}" + (_lastUpdateCheck.HasUpdate ? " (доступно обновление!)" : " (актуальна)")
             : $"Локальная версия: {localVer} • Последняя на GitHub: не проверялась";
 
-        var fakes = ZapretServiceManager.ListFakeFiles(dir);
         CmbFakeDiscord.ItemsSource = fakes;
         CmbFakeGame.ItemsSource = fakes;
         CmbFakeDiscord.SelectedItem = fakes.FirstOrDefault(f => f.BaseName.Equals(st.ActiveDiscordFake, StringComparison.OrdinalIgnoreCase));
         CmbFakeGame.SelectedItem = fakes.FirstOrDefault(f => f.BaseName.Equals(st.ActiveGameFake, StringComparison.OrdinalIgnoreCase));
 
         // Strategies & reports
-        GridStrategies.ItemsSource = ZapretServiceManager.ListStrategies(dir);
-        var reports = DiagnosticsService.LoadTestReports(dir);
+        GridStrategies.ItemsSource = strategies;
         GridReports.ItemsSource = reports;
         if (reports.Count > 0 && GridReports.SelectedIndex < 0) GridReports.SelectedIndex = 0;
 
@@ -824,14 +871,12 @@ public partial class MainWindow : Window
         RefreshOverlapBanner();
 
         // Conflicts
-        GridConflicts.ItemsSource = DiagnosticsService.ScanConflicts(dir);
+        GridConflicts.ItemsSource = conflicts;
 
         // VPN
-        var vpns = await VpnHybridService.DetectVpnClientsAsync(_settings.CustomVpnPath);
         GridVpns.ItemsSource = vpns;
         var warp = vpns.FirstOrDefault(v => v.Id == "warp");
         var warpConnected = warp?.Status.Equals("Connected", StringComparison.OrdinalIgnoreCase) == true;
-        var (wMode, wProto, wMasque) = await VpnHybridService.GetWarpSettingsSummaryAsync();
         TxtWarpCoexistInfo.Text = $"Статус: {warp?.Status ?? "—"} • Режим: {wMode} • Протокол: {wProto} • {wMasque}";
         var warpIsProxy = wMode.Equals("Proxy", StringComparison.OrdinalIgnoreCase) || wMode.Contains("Proxy", StringComparison.OrdinalIgnoreCase);
         var warpIsDoh = wMode.Equals("DnsOverHttps", StringComparison.OrdinalIgnoreCase) || wMode.Equals("DoH", StringComparison.OrdinalIgnoreCase) || wMode.Equals("DnsOverTls", StringComparison.OrdinalIgnoreCase);
@@ -866,18 +911,18 @@ public partial class MainWindow : Window
     {
         if (isAdmin)
         {
-            AdminBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(14, 46, 36));
-            AdminBadge.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 185, 129));
+            AdminBadge.Background = GetFrozenBrush(14, 46, 36);
+            AdminBadge.BorderBrush = GetFrozenBrush(16, 185, 129);
             TxtAdminBadge.Text = "Администратор";
-            TxtAdminBadge.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(110, 231, 183));
+            TxtAdminBadge.Foreground = GetFrozenBrush(110, 231, 183);
             BtnElevate.Visibility = Visibility.Collapsed;
         }
         else
         {
-            AdminBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(43, 29, 36));
-            AdminBadge.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(159, 18, 57));
+            AdminBadge.Background = GetFrozenBrush(43, 29, 36);
+            AdminBadge.BorderBrush = GetFrozenBrush(159, 18, 57);
             TxtAdminBadge.Text = "Обычные права";
-            TxtAdminBadge.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(253, 164, 175));
+            TxtAdminBadge.Foreground = GetFrozenBrush(253, 164, 175);
             BtnElevate.Visibility = Visibility.Visible;
         }
     }
@@ -1073,7 +1118,9 @@ public partial class MainWindow : Window
     private void BtnOpenZapretDir_Click(object sender, RoutedEventArgs e)
     {
         if (Directory.Exists(_settings.ZapretDir))
-            Process.Start(new ProcessStartInfo("explorer.exe", _settings.ZapretDir) { UseShellExecute = true });
+        {
+            using var p = Process.Start(new ProcessStartInfo("explorer.exe", _settings.ZapretDir) { UseShellExecute = true });
+        }
     }
 
     private async void BtnBrowseZapretDir_Click(object sender, RoutedEventArgs e)
@@ -1563,12 +1610,13 @@ public partial class MainWindow : Window
         try
         {
             SaveTorSettingsFromUi();
-            var lines = new List<string>();
+            var sb = new System.Text.StringBuilder();
             TxtCascadeLog.Text = "";
             var prog = new Progress<string>(line =>
             {
-                lines.Add($"[{DateTime.Now:HH:mm:ss}] {line}");
-                TxtCascadeLog.Text = string.Join("\r\n", lines);
+                if (sb.Length > 0) sb.Append("\r\n");
+                sb.Append($"[{DateTime.Now:HH:mm:ss}] ").Append(line);
+                TxtCascadeLog.Text = sb.ToString();
                 TxtCascadeLog.ScrollToEnd();
                 Log(line);
             });
@@ -1581,8 +1629,9 @@ public partial class MainWindow : Window
                 _settings.TorTransport,
                 TxtTorBridges.Text,
                 prog);
-            lines.Add($"=== ИТОГ: {summary} ===");
-            TxtCascadeLog.Text = string.Join("\r\n", lines);
+            if (sb.Length > 0) sb.Append("\r\n");
+            sb.Append($"=== ИТОГ: {summary} ===");
+            TxtCascadeLog.Text = sb.ToString();
             TxtCascadeLog.ScrollToEnd();
             Log(summary);
             await RefreshAllAsync();
@@ -1726,7 +1775,7 @@ public partial class MainWindow : Window
             MessageBox.Show($"Папка расширения не найдена: {dir}", "Kick расширение");
             return;
         }
-        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        using var p = Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }
 
     private async void BtnLoadSub_Click(object sender, RoutedEventArgs e)

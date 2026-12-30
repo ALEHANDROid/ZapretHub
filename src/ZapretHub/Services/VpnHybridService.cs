@@ -212,7 +212,7 @@ public static class VpnHybridService
         };
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             throw new FileNotFoundException($"Исполняемый файл VPN не найден: {path}");
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
     public static ParsedProxyProfile ParseProxyUri(string rawUri)

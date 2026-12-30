@@ -9,13 +9,26 @@ using ZapretHub.Models;
 
 namespace ZapretHub.Services;
 
-public static class ZapretServiceManager
+public static partial class ZapretServiceManager
 {
     public const string ServiceName = "zapret";
     public const string WinDivertServiceName = "WinDivert";
+    private const int MaxHashCacheEntries = 256;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly object HashCacheLock = new();
     private static readonly Dictionary<string, (DateTime Mtime, long Length, string Hash)> HashCache = new(StringComparer.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"\d+")]
+    private static partial Regex DigitsRegex();
+
+    [GeneratedRegex(@"--lua-desync=([a-zA-Z0-9_]+)")]
+    private static partial Regex LuaDesyncRegex();
+
+    [GeneratedRegex(@"^([1-9]\d{0,4})(?:-([1-9]\d{0,4}))?$")]
+    private static partial Regex PortRangeRegex();
+
+    [GeneratedRegex(@"^mode=([a-z0-9-]+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex YoutubeWsModeRegex();
 
     public static bool IsAdministrator()
     {
@@ -38,7 +51,7 @@ public static class ZapretServiceManager
             UseShellExecute = true,
             Verb = "runas"
         };
-        Process.Start(psi);
+        using var p = Process.Start(psi);
     }
 
     public static ZapretStatus GetStatus(string zapretDir)
@@ -98,7 +111,7 @@ public static class ZapretServiceManager
 
         var files = Directory.GetFiles(zapretDir, "*.bat")
             .Where(f => !Path.GetFileName(f).StartsWith("service", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(f => Regex.Replace(Path.GetFileName(f), @"\d+", m => m.Value.PadLeft(8, '0')), StringComparer.OrdinalIgnoreCase);
+            .OrderBy(f => DigitsRegex().Replace(Path.GetFileName(f), m => m.Value.PadLeft(8, '0')), StringComparer.OrdinalIgnoreCase);
 
         foreach (var file in files)
         {
@@ -136,7 +149,7 @@ public static class ZapretServiceManager
         if (idx < 0) return "—";
         var end = batContent.IndexOf("--new", idx, StringComparison.OrdinalIgnoreCase);
         var slice = end > idx ? batContent[idx..end] : batContent[idx..];
-        var matches = Regex.Matches(slice, @"--lua-desync=([a-zA-Z0-9_]+)");
+        var matches = LuaDesyncRegex().Matches(slice);
         if (matches.Count == 0) return "—";
         return string.Join(" + ", matches.Select(m => m.Groups[1].Value).Distinct());
     }
@@ -190,7 +203,7 @@ public static class ZapretServiceManager
         var parts = range.Replace(" ", "").Split(',');
         foreach (var part in parts)
         {
-            var m = Regex.Match(part, @"^([1-9]\d{0,4})(?:-([1-9]\d{0,4}))?$");
+            var m = PortRangeRegex().Match(part);
             if (!m.Success) return false;
             var a = int.Parse(m.Groups[1].Value);
             var b = m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : a;
@@ -205,7 +218,7 @@ public static class ZapretServiceManager
         if (!File.Exists(path)) return "ws-disorder";
         foreach (var line in File.ReadAllLines(path))
         {
-            var m = Regex.Match(line.Trim(), @"^mode=([a-z0-9-]+)$", RegexOptions.IgnoreCase);
+            var m = YoutubeWsModeRegex().Match(line.Trim());
             if (m.Success)
             {
                 var v = m.Groups[1].Value.ToLowerInvariant();
@@ -545,6 +558,7 @@ public static class ZapretServiceManager
         var hash = Convert.ToHexString(sha.ComputeHash(fs));
         lock (HashCacheLock)
         {
+            if (HashCache.Count >= MaxHashCacheEntries) HashCache.Clear();
             HashCache[path] = (fi.LastWriteTimeUtc, fi.Length, hash);
         }
         return hash;

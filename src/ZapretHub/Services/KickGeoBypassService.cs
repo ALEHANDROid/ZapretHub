@@ -34,11 +34,16 @@ public static class KickGeoBypassService
 
     private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
     private const int INTERNET_OPTION_REFRESH = 37;
+    private const int SW_HIDE = 0;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
 
     private static readonly object Sync = new();
     private static Process? _proc;
     private static TcpListener? _pacListener;
     private static CancellationTokenSource? _pacCts;
+    private static CancellationTokenSource? _hideCts;
     private static int _httpPort;
     private static int _socksPort;
     private static int _pacPort;
@@ -46,19 +51,23 @@ public static class KickGeoBypassService
     private static bool _hasRegBackup;
     private static object? _origSkipProxy;
     private static object? _origSkipAuto;
+    private static object? _origSkipBrowser;
+    private static object? _origUiPlacement;
     private static object? _origHttpPort;
     private static object? _origSocksPort;
     private static object? _origParentProxy;
     private static object? _origAutoConfigUrl;
     private static bool _autoConfigWasOwned;
     private static bool _usedWarpChain;
+    private static bool _usedHeadlessCore;
     private static string _warpChainKind = "";
 
     public static bool IsRunning
     {
         get
         {
-            lock (Sync) return _proc is { HasExited: false } && _pacListener != null;
+            lock (Sync)
+                return (_proc is { HasExited: false } || PsiphonCoreService.IsRunning) && _pacListener != null;
         }
     }
 
@@ -72,8 +81,28 @@ public static class KickGeoBypassService
 
     public static string ExtensionDir => Path.Combine(ConfigService.AppBaseDir, "extensions", "kick-bypass");
 
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
     [DllImport("wininet.dll", SetLastError = true)]
     private static extern bool InternetSetOptionW(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     private static void NotifyWinInet()
     {
@@ -183,12 +212,13 @@ public static class KickGeoBypassService
             return (true, LastStatus);
         }
 
-        var exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
-        if (string.IsNullOrEmpty(exe))
+        var useHeadlessCore = PsiphonCoreService.IsConfigured;
+        var exe = useHeadlessCore ? "" : PsiphonService.FindPsiphonExe(customPsiphonPath);
+        if (!useHeadlessCore && string.IsNullOrEmpty(exe))
         {
             LastStatus = "psiphon3.exe не найден";
             StatusChanged?.Invoke(LastStatus);
-            return (false, "Встроенный psiphon3.exe не найден в папке core\\.");
+            return (false, "Не найден ни headless psiphon-tunnel-core + data\\psiphon.config, ни встроенный core\\psiphon3.exe.");
         }
 
         var domainList = NormalizeDomains(geoDomains);
@@ -258,48 +288,95 @@ public static class KickGeoBypassService
 
             _httpPort = PickFreePort(18081);
             _socksPort = PickFreePort(18082, _httpPort);
+            _usedHeadlessCore = false;
 
-            using (var key = Registry.CurrentUser.CreateSubKey(PsiphonRegPath))
+            string loc = "";
+            string modeNote = _usedWarpChain ? _warpChainKind : "Psiphon";
+
+            // Priority 1: 100% headless psiphon-tunnel-core (ConsoleClient) if binary + data\psiphon.config are present.
+            if (useHeadlessCore)
             {
-                key.SetValue("SkipProxySettings", 1, RegistryValueKind.DWord);
-                key.SetValue("SkipAutoConnect", 0, RegistryValueKind.DWord);
-                key.SetValue("LocalHttpProxyPort", _httpPort, RegistryValueKind.DWord);
-                key.SetValue("LocalSocksProxyPort", _socksPort, RegistryValueKind.DWord);
-                key.SetValue("SSHParentProxyHost", parentProxy, RegistryValueKind.String);
-            }
-
-            var modeNote = _usedWarpChain ? _warpChainKind : "Psiphon";
-            LastStatus = $"Запуск {modeNote} для гео-сайтов...";
-            progress?.Report(LastStatus);
-            StatusChanged?.Invoke(LastStatus);
-
-            var psi = new ProcessStartInfo(exe)
-            {
-                WorkingDirectory = Path.GetDirectoryName(exe)!,
-                UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Minimized
-            };
-
-            var proc = Process.Start(psi);
-            if (proc == null)
-            {
-                RestoreRegistry();
-                LastStatus = "Не удалось запустить psiphon3.exe";
+                var upstreamUrl = string.IsNullOrEmpty(parentProxy) ? "" : $"http://{parentProxy}";
+                var coreMode = _usedWarpChain ? _warpChainKind.Replace("Psiphon", "Core") : "psiphon-core";
+                LastStatus = $"Запуск {coreMode} (headless)...";
                 StatusChanged?.Invoke(LastStatus);
-                return (false, LastStatus);
+
+                var (coreOk, coreMsg) = await PsiphonCoreService.StartAsync(_httpPort, _socksPort, upstreamUrl, progress, ct);
+                if (coreOk)
+                {
+                    _usedHeadlessCore = true;
+                    modeNote = coreMode;
+                    loc = await WaitForNonRuEgressAsync(_httpPort, null, progress, modeNote, ct);
+                }
+                else
+                {
+                    progress?.Report($"Headless psiphon-tunnel-core не запустился ({coreMsg}), пробую скрытый psiphon3.exe...");
+                    exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
+                    if (string.IsNullOrEmpty(exe))
+                    {
+                        Stop();
+                        LastStatus = coreMsg;
+                        StatusChanged?.Invoke(LastStatus);
+                        return (false, coreMsg);
+                    }
+                }
             }
 
-            proc.EnableRaisingEvents = true;
-            proc.Exited += (_, _) =>
+            // Priority 2: official signed psiphon3.exe with GUI completely hidden (SkipBrowser=1 + showCmd=2 + SW_HIDE).
+            if (!_usedHeadlessCore)
             {
-                bool shouldCleanup;
-                lock (Sync) shouldCleanup = ReferenceEquals(_proc, proc);
-                if (shouldCleanup) Stop();
-            };
+                using (var key = Registry.CurrentUser.CreateSubKey(PsiphonRegPath))
+                {
+                    key.SetValue("SkipProxySettings", 1, RegistryValueKind.DWord);
+                    key.SetValue("SkipAutoConnect", 0, RegistryValueKind.DWord);
+                    key.SetValue("SkipBrowser", 1, RegistryValueKind.DWord);
+                    key.SetValue("LocalHttpProxyPort", _httpPort, RegistryValueKind.DWord);
+                    key.SetValue("LocalSocksProxyPort", _socksPort, RegistryValueKind.DWord);
+                    key.SetValue("SSHParentProxyHost", parentProxy, RegistryValueKind.String);
+                    key.SetValue("UIWindowPlacement", "{\"rcNormalPosition.bottom\":600,\"rcNormalPosition.left\":100,\"rcNormalPosition.right\":600,\"rcNormalPosition.top\":100,\"showCmd\":2}", RegistryValueKind.String);
+                }
 
-            lock (Sync) _proc = proc;
+                modeNote = _usedWarpChain ? _warpChainKind : "Psiphon";
+                LastStatus = $"Запуск {modeNote} для гео-сайтов...";
+                progress?.Report(LastStatus);
+                StatusChanged?.Invoke(LastStatus);
 
-            var loc = await WaitForNonRuEgressAsync(_httpPort, proc, progress, modeNote, ct);
+                var psi = new ProcessStartInfo(exe)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(exe)!,
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Minimized
+                };
+
+                var proc = Process.Start(psi);
+                if (proc == null)
+                {
+                    RestoreRegistry();
+                    LastStatus = "Не удалось запустить psiphon3.exe";
+                    StatusChanged?.Invoke(LastStatus);
+                    return (false, LastStatus);
+                }
+
+                proc.EnableRaisingEvents = true;
+                proc.Exited += (_, _) =>
+                {
+                    bool shouldCleanup;
+                    lock (Sync) shouldCleanup = ReferenceEquals(_proc, proc);
+                    if (shouldCleanup) Stop();
+                };
+
+                var hideCts = new CancellationTokenSource();
+                lock (Sync)
+                {
+                    _proc = proc;
+                    _hideCts = hideCts;
+                }
+
+                _ = HideProcessWindowsLoopAsync((uint)proc.Id, hideCts.Token);
+
+                loc = await WaitForNonRuEgressAsync(_httpPort, proc, progress, modeNote, ct);
+            }
+
             if (string.IsNullOrEmpty(loc))
             {
                 Stop();
@@ -336,6 +413,7 @@ public static class KickGeoBypassService
         Process? procToKill;
         TcpListener? listener;
         CancellationTokenSource? cts;
+        CancellationTokenSource? hideCts;
         bool needRestore;
 
         lock (Sync)
@@ -346,12 +424,17 @@ public static class KickGeoBypassService
             _pacListener = null;
             cts = _pacCts;
             _pacCts = null;
+            hideCts = _hideCts;
+            _hideCts = null;
             needRestore = _hasRegBackup || _autoConfigWasOwned;
         }
 
+        try { hideCts?.Cancel(); } catch { }
+        try { hideCts?.Dispose(); } catch { }
         try { cts?.Cancel(); } catch { }
         try { listener?.Stop(); } catch { }
-        try { cts?.Dispose(); } catch { }
+
+        PsiphonCoreService.Stop();
 
         if (procToKill != null)
         {
@@ -377,9 +460,43 @@ public static class KickGeoBypassService
         _socksPort = 0;
         _pacPort = 0;
         _usedWarpChain = false;
+        _usedHeadlessCore = false;
         _warpChainKind = "";
         LastStatus = "Остановлен";
         StatusChanged?.Invoke(LastStatus);
+    }
+
+    private static async Task HideProcessWindowsLoopAsync(uint targetPid, CancellationToken ct)
+    {
+        // Fast scan for the first ~3s to catch initial window creation immediately, then gentle checks up to ~15s.
+        bool hidAny = false;
+        for (int i = 0; i < 60 && !ct.IsCancellationRequested; i++)
+        {
+            try
+            {
+                EnumWindows((hWnd, _) =>
+                {
+                    GetWindowThreadProcessId(hWnd, out var pid);
+                    if (pid == targetPid && IsWindowVisible(hWnd))
+                    {
+                        var exStyle = GetWindowLongPtr(hWnd, GWL_EXSTYLE).ToInt64();
+                        if ((exStyle & WS_EX_TOOLWINDOW) == 0 || (exStyle & WS_EX_APPWINDOW) != 0)
+                        {
+                            var next = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+                            SetWindowLongPtr(hWnd, GWL_EXSTYLE, new IntPtr(next));
+                        }
+                        ShowWindow(hWnd, SW_HIDE);
+                        hidAny = true;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+
+            var delayMs = i < 30 ? 80 : 250;
+            try { await Task.Delay(delayMs, ct); } catch { break; }
+            if (hidAny && i > 45) break;
+        }
     }
 
     private static void StartPacServer(IEnumerable<string> domains, int httpPort, int socksPort)
@@ -398,49 +515,73 @@ public static class KickGeoBypassService
             _pacCts = cts;
         }
 
-        _ = Task.Run(() => ServePacLoopAsync(listener, cts.Token), cts.Token);
+        _ = Task.Run(() => ServePacLoopAsync(listener, cts), cts.Token);
     }
 
-    private static async Task ServePacLoopAsync(TcpListener listener, CancellationToken ct)
+    private static async Task ServePacLoopAsync(TcpListener listener, CancellationTokenSource cts)
     {
-        while (!ct.IsCancellationRequested)
+        var ct = cts.Token;
+        using var gate = new SemaphoreSlim(16);
+        var inFlight = new List<Task>();
+        try
         {
-            TcpClient client;
-            try { client = await listener.AcceptTcpClientAsync(ct); }
-            catch { break; }
-
-            _ = Task.Run(async () =>
+            while (!ct.IsCancellationRequested)
             {
-                using (client)
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(ct); }
+                catch { break; }
+
+                // Bound concurrent PAC responses so runaway browser loops cannot spike thread pool/memory
+                if (!await gate.WaitAsync(500, ct))
+                {
+                    client.Dispose();
+                    continue;
+                }
+
+                var task = Task.Run(async () =>
                 {
                     try
                     {
-                        client.ReceiveTimeout = 1500;
-                        client.SendTimeout = 1500;
-                        await using var stream = client.GetStream();
-                        var buf = new byte[512];
-                        using var readCts = new CancellationTokenSource(1200);
-                        try { _ = await stream.ReadAsync(buf, readCts.Token); } catch { }
+                        using (client)
+                        {
+                            client.ReceiveTimeout = 1500;
+                            client.SendTimeout = 1500;
+                            await using var stream = client.GetStream();
+                            var buf = new byte[512];
+                            using var readCts = new CancellationTokenSource(1200);
+                            try { _ = await stream.ReadAsync(buf, readCts.Token); } catch { }
 
-                        var bodyBytes = Encoding.UTF8.GetBytes(_pacScript);
-                        var headerBytes = Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
-                            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-                            $"Content-Length: {bodyBytes.Length}\r\n" +
-                            "Connection: close\r\n\r\n");
+                            var bodyBytes = Encoding.UTF8.GetBytes(_pacScript);
+                            var headerBytes = Encoding.ASCII.GetBytes(
+                                "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
+                                "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                                $"Content-Length: {bodyBytes.Length}\r\n" +
+                                "Connection: close\r\n\r\n");
 
-                        await stream.WriteAsync(headerBytes, ct);
-                        await stream.WriteAsync(bodyBytes, ct);
-                        await stream.FlushAsync(ct);
+                            await stream.WriteAsync(headerBytes, ct);
+                            await stream.WriteAsync(bodyBytes, ct);
+                            await stream.FlushAsync(ct);
+                        }
                     }
                     catch { }
-                }
-            }, ct);
+                    finally { gate.Release(); }
+                });
+                inFlight.RemoveAll(t => t.IsCompleted);
+                inFlight.Add(task);
+            }
+        }
+        finally
+        {
+            if (inFlight.Count > 0)
+            {
+                try { await Task.WhenAll(inFlight); } catch { }
+            }
+            cts.Dispose();
         }
     }
 
-    private static async Task<string> WaitForNonRuEgressAsync(int httpPort, Process proc, IProgress<string>? progress, string modeNote, CancellationToken ct)
+    private static async Task<string> WaitForNonRuEgressAsync(int httpPort, Process? proc, IProgress<string>? progress, string modeNote, CancellationToken ct)
     {
         var handler = new SocketsHttpHandler
         {
@@ -453,7 +594,8 @@ public static class KickGeoBypassService
         for (int attempt = 1; attempt <= 50; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            if (proc.HasExited) return "";
+            if (proc != null && proc.HasExited) return "";
+            if (proc == null && !PsiphonCoreService.IsRunning) return "";
 
             if (attempt == 1 || attempt % 4 == 0)
                 progress?.Report($"Подключаю Smart Geo-Bypass ({modeNote}, {attempt}с)...");
@@ -525,6 +667,8 @@ public static class KickGeoBypassService
             {
                 _origSkipProxy = pk?.GetValue("SkipProxySettings");
                 _origSkipAuto = pk?.GetValue("SkipAutoConnect");
+                _origSkipBrowser = pk?.GetValue("SkipBrowser");
+                _origUiPlacement = pk?.GetValue("UIWindowPlacement");
                 _origHttpPort = pk?.GetValue("LocalHttpProxyPort");
                 _origSocksPort = pk?.GetValue("LocalSocksProxyPort");
                 _origParentProxy = pk?.GetValue("SSHParentProxyHost");
@@ -550,7 +694,7 @@ public static class KickGeoBypassService
 
     private static void RestoreRegistry()
     {
-        object? skipProxy, skipAuto, httpPort, socksPort, parentProxy, autoCfg;
+        object? skipProxy, skipAuto, skipBrowser, uiPlacement, httpPort, socksPort, parentProxy, autoCfg;
         bool hadBackup, ownedAuto;
         lock (Sync)
         {
@@ -558,6 +702,8 @@ public static class KickGeoBypassService
             ownedAuto = _autoConfigWasOwned;
             skipProxy = _origSkipProxy;
             skipAuto = _origSkipAuto;
+            skipBrowser = _origSkipBrowser;
+            uiPlacement = _origUiPlacement;
             httpPort = _origHttpPort;
             socksPort = _origSocksPort;
             parentProxy = _origParentProxy;
@@ -575,6 +721,8 @@ public static class KickGeoBypassService
                 {
                     RestoreValue(pk, "SkipProxySettings", skipProxy, RegistryValueKind.DWord);
                     RestoreValue(pk, "SkipAutoConnect", skipAuto, RegistryValueKind.DWord);
+                    RestoreValue(pk, "SkipBrowser", skipBrowser, RegistryValueKind.DWord);
+                    RestoreValue(pk, "UIWindowPlacement", uiPlacement, RegistryValueKind.String);
                     RestoreValue(pk, "LocalHttpProxyPort", httpPort, RegistryValueKind.DWord);
                     RestoreValue(pk, "LocalSocksProxyPort", socksPort, RegistryValueKind.DWord);
                     RestoreValue(pk, "SSHParentProxyHost", parentProxy, RegistryValueKind.String);

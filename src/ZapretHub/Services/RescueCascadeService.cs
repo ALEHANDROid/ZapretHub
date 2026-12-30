@@ -50,7 +50,7 @@ public static class RescueCascadeService
         {
             try { ListsService.AddDomainToExcludeUser(zapretDir, d); } catch { }
         }
-        string[] coreExcludeCidrs = { "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" };
+        string[] coreExcludeCidrs = { "2.17.251.0/24", "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" };
         foreach (var c in coreExcludeCidrs)
         {
             try { ListsService.AddCidrToIpsetExcludeUser(zapretDir, c); } catch { }

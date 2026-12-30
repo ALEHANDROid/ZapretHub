@@ -20,6 +20,16 @@ public sealed class SubscriptionNodeRow
 
 public static class SubscriptionService
 {
+    private static readonly HttpClient SharedClient = CreateClient();
+
+    private static HttpClient CreateClient()
+    {
+        var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(5) };
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 2 * 1024 * 1024 };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.5");
+        return client;
+    }
+
     public static async Task<List<SubscriptionNodeRow>> LoadAndCheckAsync(string urlOrText, CancellationToken ct = default)
     {
         var raw = urlOrText.Trim();
@@ -29,9 +39,9 @@ public static class SubscriptionService
         string content = raw;
         if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !raw.Contains('\n'))
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.5");
-            content = (await client.GetStringAsync(raw, ct)).Trim();
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(15));
+            content = (await SharedClient.GetStringAsync(raw, reqCts.Token)).Trim();
         }
 
         var lines = DecodeSubscriptionLines(content);

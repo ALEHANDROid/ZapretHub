@@ -13,6 +13,10 @@ ZapretHub-Portable/
 ZapretHub-Portable.zip
 data/
 usque-config.json
+psiphon.config
+psiphon-runtime.config
+psiphon-state/
+server_list.dat
 secrets.dat
 tor-state/
 *.backup

@@ -46,9 +46,24 @@ public sealed class DetectedGameRow
     public List<string> FailedTargets { get; set; } = new();
 }
 
-public static class GameScannerService
+public static partial class GameScannerService
 {
     private const string DefaultSafePorts = "1024-1539,1542-1559,1592-3388,3390-5431,5433-65535";
+
+    [GeneratedRegex(@"[^a-zA-Zа-яА-Я0-9]")]
+    private static partial Regex NonAlphaNumRegex();
+
+    [GeneratedRegex(@"""path""\s+""([^""]+)""")]
+    private static partial Regex SteamLibPathRegex();
+
+    [GeneratedRegex(@"""appid""\s+""(\d+)""")]
+    private static partial Regex SteamAppIdRegex();
+
+    [GeneratedRegex(@"""name""\s+""([^""]+)""")]
+    private static partial Regex SteamNameRegex();
+
+    [GeneratedRegex(@"^(Battlefield|Fortnite|EA app|Epic Games Launcher|Steam|Discord|Battlestate Games Launcher|Escape from Tarkov|Ubisoft Connect|Battle\.net|Lesta Game Center|Valorant|League of Legends|Minecraft|Genshin Impact|Honkai|Wargaming)", RegexOptions.IgnoreCase)]
+    private static partial Regex GameUninstallPatternRegex();
 
     private static readonly HttpClient ProbeClient = new(new SocketsHttpHandler
     {
@@ -128,7 +143,7 @@ public static class GameScannerService
             PortsInfo = "TCP 443, 7506; UDP 3074, 1024-65535 (signon2 через Xbox-DNS DoH, CDN/Azure/Bungie в exclude)",
             Domains = new[] { "bungie.net", "bungie.org", "marathonthegame.com" },
             ExcludeDomains = new[] { "deadorbit.net", "gravityshavings.net", "digicert.com" },
-            ExcludeCidrs = new[] { "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" },
+            ExcludeCidrs = new[] { "2.17.251.0/24", "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" },
             ProbeUrls = new[] { "https://www.bungie.net/7/en/", "https://www.marathonthegame.com", "http://cdn.deadorbit.net/" },
             RequiresSmartDns = true
         },
@@ -141,7 +156,7 @@ public static class GameScannerService
             PortsInfo = "TCP 443, 7506; UDP 3074, 1024-65535 (signon2 через Xbox-DNS DoH, CDN/Azure/Bungie в exclude)",
             Domains = new[] { "bungie.net", "bungie.org", "marathonthegame.com" },
             ExcludeDomains = new[] { "deadorbit.net", "gravityshavings.net", "digicert.com" },
-            ExcludeCidrs = new[] { "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" },
+            ExcludeCidrs = new[] { "2.17.251.0/24", "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" },
             ProbeUrls = new[] { "https://www.bungie.net/7/en/", "http://cdn.deadorbit.net/" },
             RequiresSmartDns = true
         },
@@ -309,7 +324,7 @@ public static class GameScannerService
                 name.Equals("Bongo Cat", StringComparison.OrdinalIgnoreCase))
                 return;
 
-            var key = Regex.Replace(name, @"[^a-zA-Zа-яА-Я0-9]", "").ToLowerInvariant();
+            var key = NonAlphaNumRegex().Replace(name, "").ToLowerInvariant();
             if (string.IsNullOrEmpty(key) || !seen.Add(key)) return;
 
             var sig = MatchSignature(name, appId);
@@ -326,8 +341,14 @@ public static class GameScannerService
         // 1. Steam (all library folders across all drives)
         try
         {
-            var steamPath = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam")?.GetValue("SteamPath") as string
-                         ?? Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam")?.GetValue("InstallPath") as string;
+            string? steamPath;
+            using (var cuKey = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                steamPath = cuKey?.GetValue("SteamPath") as string;
+            if (string.IsNullOrWhiteSpace(steamPath))
+            {
+                using var lmKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam");
+                steamPath = lmKey?.GetValue("InstallPath") as string;
+            }
             if (!string.IsNullOrWhiteSpace(steamPath))
             {
                 var libs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { steamPath.Replace('/', '\\') };
@@ -335,7 +356,7 @@ public static class GameScannerService
                 if (File.Exists(vdf))
                 {
                     var text = File.ReadAllText(vdf, Encoding.UTF8);
-                    foreach (Match m in Regex.Matches(text, @"""path""\s+""([^""]+)"""))
+                    foreach (Match m in SteamLibPathRegex().Matches(text))
                         libs.Add(m.Groups[1].Value.Replace(@"\\", @"\"));
                 }
 
@@ -346,8 +367,8 @@ public static class GameScannerService
                     foreach (var acf in Directory.GetFiles(appsDir, "appmanifest_*.acf"))
                     {
                         var txt = File.ReadAllText(acf, Encoding.UTF8);
-                        var id = Regex.Match(txt, @"""appid""\s+""(\d+)""").Groups[1].Value;
-                        var nm = Regex.Match(txt, @"""name""\s+""([^""]+)""").Groups[1].Value;
+                        var id = SteamAppIdRegex().Match(txt).Groups[1].Value;
+                        var nm = SteamNameRegex().Match(txt).Groups[1].Value;
                         AddGame("Steam", nm, id);
                     }
                 }
@@ -396,7 +417,6 @@ public static class GameScannerService
             (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
             (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
         };
-        var gamePattern = @"^(Battlefield|Fortnite|EA app|Epic Games Launcher|Steam|Discord|Battlestate Games Launcher|Escape from Tarkov|Ubisoft Connect|Battle\.net|Lesta Game Center|Valorant|League of Legends|Minecraft|Genshin Impact|Honkai|Wargaming)";
         foreach (var (root, sub) in regPaths)
         {
             try
@@ -407,7 +427,7 @@ public static class GameScannerService
                 {
                     using var sk = baseKey.OpenSubKey(name);
                     var dn = sk?.GetValue("DisplayName") as string;
-                    if (!string.IsNullOrWhiteSpace(dn) && Regex.IsMatch(CleanDisplayName(dn), gamePattern, RegexOptions.IgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(dn) && GameUninstallPatternRegex().IsMatch(CleanDisplayName(dn)))
                         AddGame("Система / Лаунчер", dn);
                 }
             }
@@ -425,6 +445,8 @@ public static class GameScannerService
         var gfOk = st.GameFilterMode.Equals("udp", StringComparison.OrdinalIgnoreCase);
         var ipsetOk = st.IpsetMode is "none" or "loaded" or "any";
         var overlaps = ListsService.FindHostlistOverlaps(zapretDir).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var excludedDomains = ListsService.GetExcludedDomains(zapretDir);
+        var excludedCidrs = ListsService.GetExcludedCidrs(zapretDir);
         DnsHealthReport? dnsReport = null;
         if (games.Any(g => g.Signature?.RequiresSmartDns == true))
             dnsReport = await DnsGuardService.CheckDnsHealthAsync(ct);
@@ -433,7 +455,7 @@ public static class GameScannerService
         var tasks = games.Select(async g =>
         {
             await sem.WaitAsync(ct);
-            try { await EvaluateGameAsync(g, zapretDir, zapretOn, st.GameFilterMode, gfOk, st.IpsetMode, ipsetOk, overlaps, dnsReport, ct); }
+            try { await EvaluateGameAsync(g, zapretDir, zapretOn, st.GameFilterMode, gfOk, st.IpsetMode, ipsetOk, overlaps, excludedDomains, excludedCidrs, dnsReport, ct); }
             finally { sem.Release(); }
         });
         await Task.WhenAll(tasks);
@@ -454,6 +476,8 @@ public static class GameScannerService
         string ipsetMode,
         bool ipsetOk,
         HashSet<string> overlaps,
+        HashSet<string> excludedDomains,
+        HashSet<string> excludedCidrs,
         DnsHealthReport? dnsReport,
         CancellationToken ct)
     {
@@ -559,8 +583,8 @@ public static class GameScannerService
         }
 
         // Also check if any required ExcludeDomains or ExcludeCidrs are missing
-        var missingExcludes = sig.ExcludeDomains.Where(d => !ListsService.IsDomainExcluded(zapretDir, d)).ToList();
-        var missingExcludeCidrs = sig.ExcludeCidrs.Where(c => !ListsService.IsCidrExcluded(zapretDir, c)).ToList();
+        var missingExcludes = sig.ExcludeDomains.Where(d => !excludedDomains.Contains(d.Trim())).ToList();
+        var missingExcludeCidrs = sig.ExcludeCidrs.Where(c => !excludedCidrs.Contains(c.Trim())).ToList();
         if ((missingExcludes.Count > 0 || missingExcludeCidrs.Count > 0) && !g.NeedsDns)
         {
             g.StatusCode = "NEEDS_FIX";

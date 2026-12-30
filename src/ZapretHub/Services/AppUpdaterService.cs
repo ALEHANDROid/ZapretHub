@@ -30,7 +30,7 @@ public static class AppUpdaterService
     public static string GetCurrentVersion()
     {
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        if (ver == null) return "1.5.4";
+        if (ver == null) return "1.5.5";
         return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
     }
 
@@ -39,8 +39,9 @@ public static class AppUpdaterService
         var result = new AppUpdateCheckResult { LocalVersion = GetCurrentVersion() };
         try
         {
-            using var client = CreateHttpClient(TimeSpan.FromSeconds(12));
-            var json = await client.GetStringAsync(LatestReleaseApiUrl, ct);
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(12));
+            var json = await SharedClient.GetStringAsync(LatestReleaseApiUrl, reqCts.Token);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
@@ -104,11 +105,12 @@ public static class AppUpdaterService
         try
         {
             progress?.Report($"Скачиваю ZapretHub v{info.LatestVersion}...");
-            using (var client = CreateHttpClient(TimeSpan.FromMinutes(3)))
+            using (var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                await using var resp = await client.GetStreamAsync(zipUri, ct);
+                dlCts.CancelAfter(TimeSpan.FromMinutes(3));
+                await using var resp = await SharedClient.GetStreamAsync(zipUri, dlCts.Token);
                 await using var fs = File.Create(tempZip);
-                await resp.CopyToAsync(fs, ct);
+                await resp.CopyToAsync(fs, dlCts.Token);
             }
 
             progress?.Report("Проверяю SHA-256...");
@@ -300,10 +302,12 @@ Remove-Item -Path '{self}' -Force
         }
     }
 
-    private static HttpClient CreateHttpClient(TimeSpan timeout)
+    private static readonly HttpClient SharedClient = CreateSharedClient();
+
+    private static HttpClient CreateSharedClient()
     {
-        var handler = new HttpClientHandler { AllowAutoRedirect = true };
-        var client = new HttpClient(handler) { Timeout = timeout };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = true, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"ZapretHub/{GetCurrentVersion()} (+https://github.com/ALEHANDROid/ZapretHub)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
