@@ -31,7 +31,7 @@ class AppSelectorActivity : AppCompatActivity() {
         val label: String,
         val packageName: String,
         val icon: Drawable,
-        val isSupercell: Boolean,
+        val isKnownGame: Boolean,
         val isRuDefault: Boolean
     )
 
@@ -50,7 +50,7 @@ class AppSelectorActivity : AppCompatActivity() {
         prefs = AppPreferences(this)
         val isSelectedMode = prefs.routingMode == RoutingMode.SELECTED_ONLY
         binding.txtAppsModeHint.text = if (isSelectedMode) {
-            "Режим «Только выбранные»: отмеченные приложения пойдут через ZapretHub (Supercell / DPI)."
+            "Режим «Только выбранные»: отмеченные приложения пойдут через ZapretHub (SmartDNS / WARP / sing-box / DPI)."
         } else {
             "Режим «Все кроме исключений»: отмеченные приложения пойдут НАПРЯМУЮ мимо VPN."
         }
@@ -61,16 +61,16 @@ class AppSelectorActivity : AppCompatActivity() {
         binding.recyclerApps.adapter = adapter
 
         binding.btnBackApps.setOnClickListener { finish() }
-        binding.btnQuickSupercell.setOnClickListener {
+        binding.btnQuickGames.setOnClickListener {
             if (isSelectedMode) {
-                checkedSet.addAll(BypassConfig.SUPERCELL_PACKAGES)
+                checkedSet.addAll(BypassConfig.KNOWN_GAME_PACKAGES)
             } else {
-                checkedSet.removeAll(BypassConfig.SUPERCELL_PACKAGES)
+                checkedSet.removeAll(BypassConfig.KNOWN_GAME_PACKAGES)
             }
             adapter.notifyDataSetChanged()
             Toast.makeText(
                 this,
-                if (isSelectedMode) "Все игры Supercell добавлены" else "Все игры Supercell убраны из исключений",
+                if (isSelectedMode) "Все игры из каталога добавлены" else "Все игры убраны из исключений",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -123,19 +123,19 @@ class AppSelectorActivity : AppCompatActivity() {
                         info.packageName != packageName &&
                             (pm.getLaunchIntentForPackage(info.packageName) != null ||
                                 (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
-                                info.packageName in BypassConfig.SUPERCELL_PACKAGES)
+                                info.packageName in BypassConfig.KNOWN_GAME_PACKAGES)
                     }
                     .map { info ->
                         AppEntry(
                             label = pm.getApplicationLabel(info).toString(),
                             packageName = info.packageName,
                             icon = pm.getApplicationIcon(info),
-                            isSupercell = info.packageName in BypassConfig.SUPERCELL_PACKAGES,
+                            isKnownGame = info.packageName in BypassConfig.KNOWN_GAME_PACKAGES,
                             isRuDefault = info.packageName in BypassConfig.DEFAULT_EXCLUDED_RU_PACKAGES
                         )
                     }
                     .sortedWith(
-                        compareByDescending<AppEntry> { it.isSupercell }
+                        compareByDescending<AppEntry> { it.isKnownGame }
                             .thenByDescending { it.packageName in checkedSet }
                             .thenBy { it.label.lowercase() }
                     )
@@ -170,7 +170,7 @@ class AppSelectorActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = filteredApps[position]
             holder.b.imgAppIcon.setImageDrawable(item.icon)
-            holder.b.txtAppName.text = if (item.isSupercell) "👑 ${item.label}" else item.label
+            holder.b.txtAppName.text = if (item.isKnownGame) "🎮 ${item.label}" else item.label
             holder.b.txtAppPackage.text = item.packageName
             holder.b.chkApp.setOnCheckedChangeListener(null)
             holder.b.chkApp.isChecked = item.packageName in checkedSet

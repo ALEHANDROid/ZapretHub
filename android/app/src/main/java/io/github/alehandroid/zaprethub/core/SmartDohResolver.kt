@@ -1,7 +1,9 @@
 package io.github.alehandroid.zaprethub.core
 
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
@@ -11,16 +13,20 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Pure-Kotlin RFC 8484 DNS-over-HTTPS resolver with direct bootstrap IPs, full TLS SNI +
- * certificate verification, VpnService.protect() anti-loop support, and smart Supercell routing:
- * - Supercell / Bungie / WB Games -> Xbox-DNS DoH (xbox-dns.ru)
- * - .ru / .su / .рф -> Yandex DoH (fast local CDN)
- * - Everything else -> user-selected DoH provider (Xbox-DNS or Cloudflare)
+ * Pure-Kotlin RFC 8484 DNS-over-HTTPS resolver with universal RU geo-block bypass:
+ * - Supports ALL_NON_RU scope (default) so ANY game geo-blocking RU gets SmartDNS automatically!
+ * - Multi-SmartDNS failover: Custom DoH -> Xbox-DNS DoH -> Comss.one DoH -> Cloudflare DoH.
+ * - .ru / .su / .рф stay fast via Yandex DoH.
+ * - Supports tunneling DoH HTTPS requests through a local SOCKS5 upstream (usque / sing-box)
+ *   so DNS still resolves even under strict mobile-carrier IP whitelists!
  */
 class SmartDohResolver(
     private val protectSocket: (Socket) -> Boolean,
-    private val supercellSmartDnsEnabled: () -> Boolean,
-    private val defaultProvider: () -> DohProvider
+    private val smartDnsEnabled: () -> Boolean,
+    private val smartDnsScope: () -> SmartDnsScope,
+    private val defaultProvider: () -> DohProvider,
+    private val customDoh: () -> CustomDohEndpoint? = { null },
+    private val upstreamSocksPort: () -> Int = { 0 }
 ) {
     private data class CacheEntry(val response: ByteArray, val expiresAtMs: Long)
 
@@ -52,16 +58,8 @@ class SmartDohResolver(
             }
         }
 
-        val provider = pickProvider(qInfo.name)
-        val primaryResp = queryProvider(provider, query)
-        val resp = primaryResp ?: run {
-            val fallback = if (provider == DohProvider.XBOX_DNS) DohProvider.CLOUDFLARE else DohProvider.XBOX_DNS
-            queryProvider(fallback, query)
-        }
-
-        if (resp == null || resp.size < 12) {
-            return buildErrorResponse(query, rcode = 2) // SERVFAIL
-        }
+        val resp = resolveAcrossFailover(qInfo.name, query)
+            ?: return buildErrorResponse(query, rcode = 2) // SERVFAIL
 
         val ttlSec = extractMinTtl(resp).coerceIn(30L, 300L)
         val rcode = resp[3].toInt() and 0x0F
@@ -77,37 +75,99 @@ class SmartDohResolver(
         return patched
     }
 
-    fun probeIpv4(domain: String, provider: DohProvider): List<String> {
+    fun probeIpv4(domain: String, provider: DohProvider, viaSocksPort: Int = 0): List<String> {
         val pkt = buildIpv4Query(domain)
-        val resp = queryProvider(provider, pkt) ?: return emptyList()
-        return parseIpv4Answers(resp, expectedTxId = ((pkt[0].toInt() and 0xFF) shl 8) or (pkt[1].toInt() and 0xFF))
+        val resp = queryProvider(provider, pkt, viaSocksPort) ?: return emptyList()
+        val tx = ((pkt[0].toInt() and 0xFF) shl 8) or (pkt[1].toInt() and 0xFF)
+        return parseIpv4Answers(resp, expectedTxId = tx)
     }
 
-    private fun pickProvider(domain: String): DohProvider {
-        if (supercellSmartDnsEnabled() && BypassConfig.isSmartDnsDomain(domain)) {
-            return DohProvider.XBOX_DNS
-        }
+    fun isReachable(provider: DohProvider, viaSocksPort: Int = 0): Boolean =
+        probeIpv4("supercell.com", provider, viaSocksPort).isNotEmpty()
+
+    private fun resolveAcrossFailover(domain: String, query: ByteArray): ByteArray? {
+        val tunnelPort = upstreamSocksPort()
+
+        // 1. Russian domains stay local/fast on Yandex DoH (fallback to default/tunnel if blocked)
         if (BypassConfig.isRussianDomain(domain)) {
-            return DohProvider.YANDEX
+            queryProvider(DohProvider.YANDEX, query, 0)?.let { return it }
+            if (tunnelPort > 0) queryProvider(DohProvider.CLOUDFLARE, query, tunnelPort)?.let { return it }
+            return queryProvider(DohProvider.CLOUDFLARE, query, 0)
         }
-        return defaultProvider()
+
+        // 2. If SmartDNS applies (ALL_NON_RU or curated gaming list), walk full failover chain
+        if (smartDnsEnabled() && BypassConfig.isSmartDnsDomain(domain, smartDnsScope())) {
+            val custom = customDoh()
+            if (custom != null) {
+                queryCustomEndpoint(custom, query, tunnelPort)?.let { return it }
+                if (tunnelPort > 0) queryCustomEndpoint(custom, query, 0)?.let { return it }
+            }
+
+            val order = buildList {
+                add(defaultProvider())
+                if (DohProvider.XBOX_DNS !in this) add(DohProvider.XBOX_DNS)
+                if (DohProvider.COMSS_DNS !in this) add(DohProvider.COMSS_DNS)
+                if (DohProvider.CLOUDFLARE !in this) add(DohProvider.CLOUDFLARE)
+            }
+
+            // When an anti-whitelist upstream tunnel (usque/sing-box) is active, prefer tunneling DoH through it
+            if (tunnelPort > 0) {
+                for (p in order) {
+                    queryProvider(p, query, tunnelPort)?.let { return it }
+                }
+            }
+            for (p in order) {
+                queryProvider(p, query, 0)?.let { return it }
+            }
+            return null
+        }
+
+        // 3. Non-SmartDNS domain
+        val primary = defaultProvider()
+        if (tunnelPort > 0) {
+            queryProvider(primary, query, tunnelPort)?.let { return it }
+            queryProvider(DohProvider.CLOUDFLARE, query, tunnelPort)?.let { return it }
+        }
+        queryProvider(primary, query, 0)?.let { return it }
+        return queryProvider(DohProvider.CLOUDFLARE, query, 0)
     }
 
-    private fun queryProvider(provider: DohProvider, dnsPayload: ByteArray): ByteArray? {
+    private fun queryCustomEndpoint(ep: CustomDohEndpoint, dnsPayload: ByteArray, socksPort: Int): ByteArray? {
+        if (ep.bootstrapIps.isNotEmpty()) {
+            for (ip in ep.bootstrapIps) {
+                tryHttpsDohPost(ip, ep.host, ep.path, dnsPayload, socksPort)?.let { return it }
+            }
+        }
+        // Resolve by hostname via tunnel (if active) or OS DNS fallback
+        return tryHttpsDohPost(ep.host, ep.host, ep.path, dnsPayload, socksPort)
+    }
+
+    private fun queryProvider(provider: DohProvider, dnsPayload: ByteArray, socksPort: Int): ByteArray? {
         for (ip in provider.bootstrapIps) {
-            val result = tryHttpsDohPost(ip, provider.host, provider.path, dnsPayload)
+            val result = tryHttpsDohPost(ip, provider.host, provider.path, dnsPayload, socksPort)
             if (result != null && result.size >= 12) return result
         }
         return null
     }
 
-    private fun tryHttpsDohPost(ip: String, hostHeader: String, path: String, dnsPayload: ByteArray): ByteArray? {
+    private fun tryHttpsDohPost(
+        connectTarget: String,
+        hostHeader: String,
+        path: String,
+        dnsPayload: ByteArray,
+        socksPort: Int
+    ): ByteArray? {
         val rawSocket = Socket()
         var sslSocket: SSLSocket? = null
         return try {
-            protectSocket(rawSocket)
             rawSocket.soTimeout = READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, 443), CONNECT_TIMEOUT_MS)
+            if (socksPort > 0) {
+                rawSocket.connect(InetSocketAddress("127.0.0.1", socksPort), CONNECT_TIMEOUT_MS)
+                if (!performSocks5Connect(rawSocket, connectTarget, 443)) return null
+            } else {
+                protectSocket(rawSocket)
+                rawSocket.connect(InetSocketAddress(connectTarget, 443), CONNECT_TIMEOUT_MS)
+            }
 
             sslSocket = sslFactory.createSocket(rawSocket, hostHeader, 443, true) as SSLSocket
             val params = sslSocket.sslParameters
@@ -117,9 +177,7 @@ class SmartDohResolver(
             sslSocket.startHandshake()
 
             val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
-            if (!verifier.verify(hostHeader, sslSocket.session)) {
-                return null
-            }
+            if (!verifier.verify(hostHeader, sslSocket.session)) return null
 
             val reqHeaders = buildString {
                 append("POST ").append(path).append(" HTTP/1.1\r\n")
@@ -144,10 +202,48 @@ class SmartDohResolver(
         }
     }
 
+    private fun performSocks5Connect(socket: Socket, host: String, port: Int): Boolean {
+        return try {
+            val out = socket.outputStream
+            val input = DataInputStream(socket.inputStream)
+            out.write(byteArrayOf(0x05, 0x01, 0x00))
+            out.flush()
+            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) return false
+
+            val req = ByteArrayOutputStream()
+            req.write(0x05); req.write(0x01); req.write(0x00)
+            val ipv4 = host.split('.')
+            if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+                req.write(0x01)
+                ipv4.forEach { req.write(it.toInt()) }
+            } else {
+                val hb = host.toByteArray(Charsets.US_ASCII)
+                req.write(0x03); req.write(hb.size); req.write(hb)
+            }
+            req.write((port ushr 8) and 0xFF)
+            req.write(port and 0xFF)
+            out.write(req.toByteArray())
+            out.flush()
+
+            val ver = input.readUnsignedByte()
+            val rep = input.readUnsignedByte()
+            input.readUnsignedByte() // RSV
+            val atyp = input.readUnsignedByte()
+            when (atyp) {
+                0x01 -> input.skipBytes(4)
+                0x03 -> input.skipBytes(input.readUnsignedByte())
+                0x04 -> input.skipBytes(16)
+            }
+            input.skipBytes(2)
+            ver == 0x05 && rep == 0x00
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun readHttpDnsBody(input: InputStream): ByteArray? {
         val headerBytes = readUntilHeaderEnd(input, MAX_HEADER_BYTES) ?: return null
-        val headerStr = String(headerBytes, Charsets.US_ASCII)
-        val lines = headerStr.split("\r\n")
+        val lines = String(headerBytes, Charsets.US_ASCII).split("\r\n")
         if (lines.isEmpty()) return null
         val statusParts = lines[0].split(' ')
         if (statusParts.size < 2 || statusParts[1] != "200") return null
@@ -160,11 +256,8 @@ class SmartDohResolver(
             if (colon <= 0) continue
             val name = line.substring(0, colon).trim().lowercase()
             val value = line.substring(colon + 1).trim()
-            if (name == "content-length") {
-                contentLength = value.toIntOrNull() ?: -1
-            } else if (name == "transfer-encoding" && value.contains("chunked", ignoreCase = true)) {
-                chunked = true
-            }
+            if (name == "content-length") contentLength = value.toIntOrNull() ?: -1
+            else if (name == "transfer-encoding" && value.contains("chunked", ignoreCase = true)) chunked = true
         }
 
         if (chunked) return readChunkedBody(input, MAX_DNS_BODY_BYTES)
@@ -227,7 +320,6 @@ class SmartDohResolver(
                 out.write(buf, 0, n)
                 remaining -= n
             }
-            // Consume trailing CRLF
             if (input.read() < 0 || input.read() < 0) return null
         }
         return out.toByteArray()
@@ -239,9 +331,7 @@ class SmartDohResolver(
             val b = input.read()
             if (b < 0) return null
             if (b == '\n'.code) {
-                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') {
-                    sb.setLength(sb.length - 1)
-                }
+                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
                 return sb.toString()
             }
             sb.append(b.toChar())
@@ -259,11 +349,8 @@ class SmartDohResolver(
         var guard = 0
         while (pos < packet.size && guard++ < 64) {
             val len = packet[pos].toInt() and 0xFF
-            if (len == 0) {
-                pos++
-                break
-            }
-            if ((len and 0xC0) != 0) return null // Unexpected pointer in question
+            if (len == 0) { pos++; break }
+            if ((len and 0xC0) != 0) return null
             if (pos + 1 + len > packet.size) return null
             labels.add(String(packet, pos + 1, len, Charsets.US_ASCII))
             pos += 1 + len
@@ -314,15 +401,11 @@ class SmartDohResolver(
 
     private fun buildErrorResponse(query: ByteArray, rcode: Int): ByteArray {
         val out = ByteArray(maxOf(12, query.size))
-        if (query.size >= 12) {
-            System.arraycopy(query, 0, out, 0, query.size)
-        }
+        if (query.size >= 12) System.arraycopy(query, 0, out, 0, query.size)
         val rd = if (query.size >= 3) query[2].toInt() and 0x01 else 0
-        out[2] = (0x80 or rd).toByte() // QR=1
-        out[3] = (0x80 or (rcode and 0x0F)).toByte() // RA=1, RCODE
-        out[6] = 0; out[7] = 0
-        out[8] = 0; out[9] = 0
-        out[10] = 0; out[11] = 0
+        out[2] = (0x80 or rd).toByte()
+        out[3] = (0x80 or (rcode and 0x0F)).toByte()
+        out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0; out[10] = 0; out[11] = 0
         return out
     }
 
@@ -337,7 +420,7 @@ class SmartDohResolver(
             out.write(bytes.size)
             out.write(bytes)
         }
-        out.write(byteArrayOf(0x00, 0x00, 0x01, 0x00, 0x01)) // A IN
+        out.write(byteArrayOf(0x00, 0x00, 0x01, 0x00, 0x01))
         return out.toByteArray()
     }
 
@@ -375,7 +458,7 @@ class SmartDohResolver(
         private const val MAX_CACHE_ENTRIES = 1000
         private const val MAX_HEADER_BYTES = 8192
         private const val MAX_DNS_BODY_BYTES = 8192
-        private const val CONNECT_TIMEOUT_MS = 4000
-        private const val READ_TIMEOUT_MS = 5000
+        private const val CONNECT_TIMEOUT_MS = 3500
+        private const val READ_TIMEOUT_MS = 4500
     }
 }

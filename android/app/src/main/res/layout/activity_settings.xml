@@ -71,17 +71,38 @@
                     android:layout_marginTop="8dp">
 
                     <RadioButton
-                        android:id="@+id/rbModeFull"
+                        android:id="@+id/rbModeCascade"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Всё сразу: DPI (ciadpi) + Supercell SmartDNS"
+                        android:text="Автокаскад Анти-БС: DPI+SmartDNS → WARP h2 → sing-box"
                         android:textColor="@color/text_primary" />
 
                     <RadioButton
-                        android:id="@+id/rbModeSupercellOnly"
+                        android:id="@+id/rbModeFull"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Только Supercell / SmartDNS (мин. расход батареи)"
+                        android:text="DPI (ciadpi) + универсальный SmartDNS"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbModeSmartDnsOnly"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Только SmartDNS (мин. расход батареи)"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbModeWarp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="WARP MASQUE h2 (usque, полный TCP+UDP, arm64)"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbModeSingBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Свой прокси sing-box (жёсткий белый список)"
                         android:textColor="@color/text_primary" />
 
                     <RadioButton
@@ -91,6 +112,125 @@
                         android:text="Только DPI-обход (YouTube / Discord / Twitch)"
                         android:textColor="@color/text_primary" />
                 </RadioGroup>
+            </LinearLayout>
+
+            <!-- SmartDNS Scope -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Охват SmartDNS"
+                    android:textColor="@color/white"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <RadioGroup
+                    android:id="@+id/rgSmartDnsScope"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <RadioButton
+                        android:id="@+id/rbScopeAllNonRu"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Все не-.ru домены (любая игра с блоком RU)"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbScopeGamesOnly"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Только каталог игр и популярных сервисов"
+                        android:textColor="@color/text_primary" />
+                </RadioGroup>
+            </LinearLayout>
+
+            <!-- Anti-Whitelist / sing-box & usque -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Анти-БС / Прокси (sing-box + WARP)"
+                    android:textColor="@color/white"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="При жёстком белом списке оператора (когда режутся все не-RU IP) локальный DPI/DNS физически не пройдёт — укажите доступный релей VLESS/Reality (RU-SNI/CDN), Trojan, SS, SOCKS5 или HTTP."
+                    android:textColor="#FCD34D"
+                    android:textSize="11.5sp" />
+
+                <EditText
+                    android:id="@+id/edtProxyUri"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@color/bg_card_alt"
+                    android:hint="vless://... | trojan://... | ss://... | socks5://... | http://..."
+                    android:importantForAutofill="no"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:maxLines="4"
+                    android:minLines="2"
+                    android:padding="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/edtProxySni"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@color/bg_card_alt"
+                    android:hint="Переопределение TLS SNI (необязательно, например RU-SNI)"
+                    android:importantForAutofill="no"
+                    android:inputType="textNoSuggestions"
+                    android:paddingHorizontal="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12.5sp" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchTlsFragment"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:checked="true"
+                    android:text="Фрагментация TLS (fragment + record_fragment, не для Reality)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/edtUsqueSni"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@color/bg_card_alt"
+                    android:hint="Свой SNI для usque WARP MASQUE h2 (необязательно)"
+                    android:importantForAutofill="no"
+                    android:inputType="textNoSuggestions"
+                    android:paddingHorizontal="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12.5sp" />
             </LinearLayout>
 
             <!-- DPI Preset -->
@@ -151,7 +291,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Основной DNS-over-HTTPS"
+                    android:text="Основной DNS-over-HTTPS и резерв"
                     android:textColor="@color/white"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -160,7 +300,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Игры Supercell всегда используют Xbox-DNS DoH, а .ru — Яндекс DoH."
+                    android:text="Каскад: свой DoH → выбранный → Xbox-DNS → Comss.one → Cloudflare. Домены .ru/.su/.рф всегда идут через Яндекс DoH."
                     android:textColor="@color/text_muted"
                     android:textSize="11.5sp" />
 
@@ -178,12 +318,47 @@
                         android:textColor="@color/text_primary" />
 
                     <RadioButton
+                        android:id="@+id/rbDohComss"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Comss.one DoH (195.133.25.16 / dns.comss.one)"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
                         android:id="@+id/rbDohCloudflare"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="Cloudflare DoH (1.1.1.1)"
                         android:textColor="@color/text_primary" />
                 </RadioGroup>
+
+                <EditText
+                    android:id="@+id/edtCustomDohUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@color/bg_card_alt"
+                    android:hint="Свой DoH URL (https://.../dns-query)"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri|textNoSuggestions"
+                    android:paddingHorizontal="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12.5sp" />
+
+                <EditText
+                    android:id="@+id/edtCustomDohIp"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@color/bg_card_alt"
+                    android:hint="Bootstrap IPv4 для своего DoH (необязательно)"
+                    android:importantForAutofill="no"
+                    android:inputType="textNoSuggestions"
+                    android:paddingHorizontal="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="12.5sp" />
             </LinearLayout>
 
             <!-- Routing Mode -->
@@ -220,7 +395,7 @@
                         android:id="@+id/rbRouteSelectedOnly"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Только выбранные (Supercell / выбранные)"
+                        android:text="Только выбранные (игры / выбранные)"
                         android:textColor="@color/text_primary" />
                 </RadioGroup>
 
@@ -262,7 +437,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="Компоненты: hufrea/byedpi (ciadpi v0.17.3, MIT) • heiher/hev-socks5-tunnel (v2.21.0, MIT) • без root и сбора данных."
+                android:text="Компоненты: hufrea/byedpi (ciadpi v0.17.3, MIT) • heiher/hev-socks5-tunnel (v2.21.0, MIT) • Diniboy1123/usque (v5.0.0, MIT, arm64) • SagerNet/sing-box (v1.14.12, GPLv3) • без root и сбора данных."
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
         </LinearLayout>

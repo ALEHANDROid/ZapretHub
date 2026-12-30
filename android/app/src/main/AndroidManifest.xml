@@ -11,7 +11,7 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Explicit visibility for all 7 Supercell games & common apps even on restricted launchers -->
+    <!-- Explicit visibility for popular RU-geo-blocked games across all publishers -->
     <queries>
         <package android:name="com.supercell.brawlstars" />
         <package android:name="com.supercell.clashroyale" />
@@ -20,6 +20,26 @@
         <package android:name="com.supercell.boombeach" />
         <package android:name="com.supercell.squadbusters" />
         <package android:name="com.supercell.moco" />
+        <package android:name="com.riotgames.league.wildrift" />
+        <package android:name="com.riotgames.league.teamfighttactics" />
+        <package android:name="com.riotgames.legendsofruneterra" />
+        <package android:name="com.epicgames.fortnite" />
+        <package android:name="com.epicgames.portal" />
+        <package android:name="com.activision.callofduty.shooter" />
+        <package android:name="com.activision.callofduty.warzone" />
+        <package android:name="com.blizzard.wtcg.hearthstone" />
+        <package android:name="com.blizzard.diablo.immortal" />
+        <package android:name="com.blizzard.arc" />
+        <package android:name="com.ea.gp.fifamobile" />
+        <package android:name="com.roblox.client" />
+        <package android:name="com.mojang.minecraftpe" />
+        <package android:name="com.microsoft.xboxone.smartglass" />
+        <package android:name="com.scee.psxandroid" />
+        <package android:name="com.playstation.remoteplay" />
+        <package android:name="com.wb.goog.mkx" />
+        <package android:name="com.wb.goog.injustice.brawler2017" />
+        <package android:name="com.nianticlabs.pokemongo" />
+        <package android:name="com.valvesoftware.android.steam.community" />
     </queries>
 
     <application

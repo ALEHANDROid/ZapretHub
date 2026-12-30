@@ -20,6 +20,13 @@ jobs:
     env:
       BYEDPI_TAG: v0.17.3
       HEV_TAG: '2.21.0'
+      USQUE_TAG: v5.0.0
+      USQUE_ARM64_SHA256: de7de253e0446fd74e74f6b434db12e37ccbf72384e29a763921b228b81e9e9a
+      SINGBOX_TAG: v1.14.12
+      SINGBOX_VER: '1.14.12'
+      SINGBOX_ARM64_SHA256: 21ecf9dd0530d0498bd1e1d18a348754c5ee94b3cd0cb0c902b6653e97f4a070
+      SINGBOX_ARM_SHA256: 132153a16cec9e1099d726c7cc48950d1a248cfde95415a7368836f78c6950ba
+      SINGBOX_AMD64_SHA256: 13c91f222d096c40540d4d1619c814fcbae03cbc1d11a762d814a52761f19bb9
       ANDROID_API: '29'
       NDK_VERSION: '27.2.12479018'
 
@@ -80,6 +87,46 @@ jobs:
             cp "/tmp/hev/libs/${abi}/libhev-socks5-tunnel.so" "android/app/src/main/jniLibs/${abi}/libhev-socks5-tunnel.so"
             ls -lh "android/app/src/main/jniLibs/${abi}/libhev-socks5-tunnel.so"
           done
+
+      - name: Fetch verified libusque.so (Diniboy1123/usque, MIT, arm64-v8a)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/usque_dl /tmp/usque_ext "android/app/src/main/jniLibs/arm64-v8a"
+          curl -fsSL -o /tmp/usque_dl/usque.zip \
+            "https://github.com/Diniboy1123/usque/releases/download/${USQUE_TAG}/usque_${USQUE_TAG#v}_android_arm64.zip"
+          echo "${USQUE_ARM64_SHA256}  /tmp/usque_dl/usque.zip" | sha256sum -c -
+          unzip -q -o /tmp/usque_dl/usque.zip -d /tmp/usque_ext
+          USQUE_BIN="$(find /tmp/usque_ext -type f -name 'usque' | head -n 1)"
+          test -n "${USQUE_BIN}"
+          cp "${USQUE_BIN}" "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
+          chmod 755 "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
+          ls -lh "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
+
+      - name: Fetch verified libsingbox.so (SagerNet/sing-box, GPLv3)
+        run: |
+          set -euo pipefail
+          fetch_sb() {
+            local arch="$1"
+            local abi="$2"
+            local sha="$3"
+            local dl="/tmp/sb_${arch}.tar.gz"
+            local ext="/tmp/sb_${arch}"
+            rm -rf "${ext}" && mkdir -p "${ext}" "android/app/src/main/jniLibs/${abi}"
+            curl -fsSL -o "${dl}" \
+              "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_TAG}/sing-box-${SINGBOX_VER}-android-${arch}.tar.gz"
+            echo "${sha}  ${dl}" | sha256sum -c -
+            tar -xzf "${dl}" -C "${ext}"
+            local sb_bin
+            sb_bin="$(find "${ext}" -type f -name 'sing-box' | head -n 1)"
+            test -n "${sb_bin}"
+            cp "${sb_bin}" "android/app/src/main/jniLibs/${abi}/libsingbox.so"
+            chmod 755 "android/app/src/main/jniLibs/${abi}/libsingbox.so"
+            ls -lh "android/app/src/main/jniLibs/${abi}/libsingbox.so"
+          }
+
+          fetch_sb "arm64" "arm64-v8a" "${SINGBOX_ARM64_SHA256}"
+          fetch_sb "arm" "armeabi-v7a" "${SINGBOX_ARM_SHA256}"
+          fetch_sb "amd64" "x86_64" "${SINGBOX_AMD64_SHA256}"
 
       - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4

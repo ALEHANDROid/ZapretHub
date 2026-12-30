@@ -42,7 +42,7 @@
                 android:id="@+id/txtVersionBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Android v1.0.0 • DPI + Supercell"
+                android:text="Android v1.1.0 • Все игры + Анти-БС"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -128,9 +128,40 @@
                 android:layout_marginTop="3dp"
                 android:layout_marginBottom="14dp"
                 android:gravity="center"
-                android:text="DPI-обход и SmartDNS для всех 7 игр Supercell в 1 клик"
+                android:text="Обход DPI, SmartDNS для всех игр и каскад Анти-БС (WARP / sing-box)"
                 android:textColor="@color/text_muted"
                 android:textSize="12.5sp" />
+
+            <!-- Strict Whitelist Warning Banner (hidden unless triggered) -->
+            <LinearLayout
+                android:id="@+id/whitelistBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="12dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/txtWhitelistBanner"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Обнаружен жёсткий белый список оператора. Добавьте свой профиль VLESS/Reality (RU-SNI/CDN) в настройках."
+                    android:textColor="#FCD34D"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConfigureAntiWl"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Настроить Анти-БС (sing-box)"
+                    android:textAllCaps="false"
+                    android:textSize="12sp"
+                    app:backgroundTint="#B45309"
+                    app:cornerRadius="8dp" />
+            </LinearLayout>
 
             <!-- 3 Status Cards -->
             <LinearLayout
@@ -152,15 +183,16 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="🎬  Видео и стримы"
+                        android:text="🎬  Движок обхода"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/txtMediaSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="YouTube, Discord, Twitch (ciadpi)"
+                        android:text="DPI (ciadpi) / WARP h2 / sing-box"
                         android:textColor="@color/text_muted"
                         android:textSize="11.5sp" />
                 </LinearLayout>
@@ -200,29 +232,29 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="👑  Игры Supercell"
+                        android:text="🎮  Все игры (обход RU)"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/txtSupercellSubtitle"
+                        android:id="@+id/txtGamesSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Brawl Stars, Clash, Hay Day, mo.co и др."
+                        android:text="Все не-.ru домены + автоопределение 27 игр"
                         android:textColor="@color/text_muted"
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <View
-                    android:id="@+id/dotSupercell"
+                    android:id="@+id/dotGames"
                     android:layout_width="9dp"
                     android:layout_height="9dp"
                     android:layout_marginEnd="7dp"
                     android:background="@drawable/bg_dot" />
 
                 <TextView
-                    android:id="@+id/txtSupercellStatus"
+                    android:id="@+id/txtGamesStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Готово"
@@ -258,7 +290,7 @@
                         android:id="@+id/txtDnsSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Xbox-DNS DoH • .ru через Яндекс DoH"
+                        android:text="Xbox-DNS → Comss → CF • .ru через Яндекс"
                         android:textColor="@color/text_muted"
                         android:textSize="11.5sp" />
                 </LinearLayout>
@@ -279,7 +311,7 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Supercell Dedicated Card -->
+            <!-- Universal Games & Anti-Whitelist Card -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -298,20 +330,20 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Обход региона Supercell (7 игр)"
+                        android:text="Обход RU-блоков (все игры)"
                         android:textColor="@color/white"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchSupercell"
+                        android:id="@+id/switchSmartDns"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:checked="true" />
                 </LinearLayout>
 
                 <TextView
-                    android:id="@+id/txtSupercellGamesList"
+                    android:id="@+id/txtGamesList"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
@@ -327,12 +359,12 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnProbeSupercell"
+                        android:id="@+id/btnProbeAll"
                         android:layout_width="0dp"
                         android:layout_height="40dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:text="Проверить DNS"
+                        android:text="Проверить сеть"
                         android:textAllCaps="false"
                         android:textSize="12sp"
                         app:backgroundTint="@color/accent"
@@ -359,7 +391,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Совет: банки РФ и Госуслуги автоматически идут напрямую."
+                    android:text="Банки РФ, Госуслуги и .ru автоматически идут напрямую."
                     android:textColor="@color/text_muted"
                     android:textSize="11.5sp" />
             </LinearLayout>
@@ -402,7 +434,7 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
-                android:text="📱  Приложения и исключения (RU / Supercell)"
+                android:text="📱  Приложения и исключения (RU / игры)"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"

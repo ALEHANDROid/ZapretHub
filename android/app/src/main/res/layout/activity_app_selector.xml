@@ -74,13 +74,13 @@
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickSupercell"
+                android:id="@+id/btnQuickGames"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
                 android:layout_height="38dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:text="Все Supercell"
+                android:text="Все игры"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"

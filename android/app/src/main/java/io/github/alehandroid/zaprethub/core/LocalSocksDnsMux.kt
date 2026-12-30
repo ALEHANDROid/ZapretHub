@@ -20,17 +20,22 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Local loopback SOCKS5 frontend sitting between hev-socks5-tunnel (127.0.0.1:10808) and
- * ciadpi (127.0.0.1:10809):
- * - Intercepts ALL UDP port 53 DNS packets and resolves them via encrypted SmartDohResolver
- *   (Xbox-DNS DoH for Supercell/gaming, Yandex DoH for .ru, selected DoH for everything else).
- * - Forwards TCP streams to ciadpi when DPI bypass is enabled, or directly via VpnService.protect()
- *   in Supercell DNS-only mode.
- * - Relays non-53 UDP directly via VpnService.protect(DatagramSocket) for native low-latency gaming.
+ * the active upstream engine:
+ * - tcpUpstreamPort == 0   -> direct VpnService.protect() TCP (SmartDNS-only mode)
+ * - tcpUpstreamPort == 10809 -> ciadpi (ByeDPI DPI desync)
+ * - tcpUpstreamPort == 10810 -> usque (Cloudflare WARP MASQUE HTTP/2)
+ * - tcpUpstreamPort == 10811 -> sing-box (VLESS/Reality/WS/gRPC/Trojan/SS/SOCKS5/HTTP)
+ *
+ * - udpUpstreamPort == 0   -> direct VpnService.protect() UDP (lowest gaming ping)
+ * - udpUpstreamPort > 0    -> SOCKS5 UDP ASSOCIATE relayed through usque or sing-box
+ *                             (falls back cleanly to direct protected UDP if upstream rejects UDP)
+ *
+ * UDP port 53 DNS packets are ALWAYS intercepted and resolved via SmartDohResolver.
  */
 class LocalSocksDnsMux(
     private val listenPort: Int,
-    private val ciadpiPort: Int,
-    private val useCiadpi: Boolean,
+    private val tcpUpstreamPort: Int,
+    private val udpUpstreamPort: Int,
     private val dohResolver: SmartDohResolver,
     private val protectTcp: (Socket) -> Boolean,
     private val protectUdp: (DatagramSocket) -> Boolean
@@ -152,9 +157,9 @@ class LocalSocksDnsMux(
         try {
             upstream.tcpNoDelay = true
             upstream.soTimeout = 15000
-            if (useCiadpi) {
-                // Route TCP through local ciadpi SOCKS5 DPI desync engine
-                upstream.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), ciadpiPort), 5000)
+            if (tcpUpstreamPort > 0) {
+                // Route TCP through local SOCKS5 upstream (ciadpi / usque / sing-box)
+                upstream.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), tcpUpstreamPort), 6000)
                 val upIn = DataInputStream(upstream.getInputStream())
                 val upOut = upstream.getOutputStream()
 
@@ -201,7 +206,7 @@ class LocalSocksDnsMux(
                 clientOut.flush()
                 if (rep != 0x00) return
             } else {
-                // Direct protected TCP socket (Supercell DNS-only mode — zero DPI overhead)
+                // Direct protected TCP socket (SmartDNS-only mode — zero DPI/tunnel overhead)
                 protectTcp(upstream)
                 val dst = InetAddress.getByName(target.hostString)
                 upstream.connect(InetSocketAddress(dst, port), 8000)
@@ -209,7 +214,6 @@ class LocalSocksDnsMux(
                 clientOut.flush()
             }
 
-            // Clear read timeouts for long-lived game/stream sockets
             client.soTimeout = 0
             upstream.soTimeout = 0
 
@@ -228,10 +232,67 @@ class LocalSocksDnsMux(
         }
     }
 
+    private fun openUpstreamUdpAssociate(port: Int): Pair<Socket, InetSocketAddress>? {
+        val ctrl = Socket()
+        return try {
+            ctrl.tcpNoDelay = true
+            ctrl.soTimeout = 6000
+            ctrl.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000)
+            val input = DataInputStream(ctrl.getInputStream())
+            val output = ctrl.getOutputStream()
+
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) {
+                ctrl.close()
+                return null
+            }
+
+            output.write(byteArrayOf(0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+            output.flush()
+            val ver = input.readUnsignedByte()
+            val rep = input.readUnsignedByte()
+            input.readUnsignedByte() // RSV
+            val atyp = input.readUnsignedByte()
+            val bAddr = readSocksAddr(input, atyp)
+            val bPort = input.readUnsignedShort()
+            if (ver != 0x05 || rep != 0x00 || bAddr == null || bPort <= 0) {
+                ctrl.close()
+                return null
+            }
+
+            ctrl.soTimeout = 0
+            val relayHost = when (bAddr.hostString) {
+                "0.0.0.0", "::", "0:0:0:0:0:0:0:0" -> "127.0.0.1"
+                else -> bAddr.hostString
+            }
+            ctrl to InetSocketAddress(InetAddress.getByName(relayHost), bPort)
+        } catch (_: Exception) {
+            try { ctrl.close() } catch (_: Exception) {}
+            null
+        }
+    }
+
     private fun handleUdpAssociate(client: Socket, clientIn: InputStream, clientOut: OutputStream) {
         val relaySocket = DatagramSocket(0, InetAddress.getLoopbackAddress())
-        val outboundSocket = DatagramSocket()
-        protectUdp(outboundSocket)
+        var upCtrl: Socket? = null
+        var upstreamUdpTarget: InetSocketAddress? = null
+
+        val outboundSocket = if (udpUpstreamPort > 0) {
+            val assoc = openUpstreamUdpAssociate(udpUpstreamPort)
+            if (assoc != null) {
+                upCtrl = assoc.first
+                upstreamUdpTarget = assoc.second
+                activeSockets.add(upCtrl)
+                DatagramSocket()
+            } else {
+                // Upstream rejected UDP Associate (e.g. HTTP proxy outbound) -> direct protected fallback
+                DatagramSocket().also { protectUdp(it) }
+            }
+        } else {
+            DatagramSocket().also { protectUdp(it) }
+        }
+
         activeUdpSockets.add(relaySocket)
         activeUdpSockets.add(outboundSocket)
 
@@ -247,6 +308,7 @@ class LocalSocksDnsMux(
 
         val alive = AtomicBoolean(true)
         val lastClientAddr = AtomicReference<SocketAddress?>(null)
+        val upTarget = upstreamUdpTarget
 
         val inboundTask = executor.submit {
             val buf = ByteArray(65535)
@@ -261,12 +323,12 @@ class LocalSocksDnsMux(
                 val parsed = parseUdpHeader(pkt.data, pkt.offset, pkt.length) ?: continue
                 if (parsed.frag != 0) continue
 
-                val payload = parsed.payload
                 if (parsed.dstPort == 53) {
-                    // Intercept DNS -> SmartDohResolver (Xbox-DNS DoH for Supercell!)
+                    // Intercept DNS -> SmartDohResolver (tunneled over SOCKS5 when anti-whitelist tunnel active!)
                     lastDnsQueries++
                     val clientSockAddr = pkt.socketAddress
                     val headerPrefix = parsed.headerCopy
+                    val payload = parsed.payload
                     dnsExecutor.execute {
                         try {
                             val dnsResp = dohResolver.resolveRawQuery(payload)
@@ -280,11 +342,17 @@ class LocalSocksDnsMux(
                             }
                         } catch (_: Exception) {}
                     }
+                } else if (upTarget != null) {
+                    // Full-tunnel UDP relay through usque / sing-box SOCKS5 UDP Associate (keeps SOCKS5 UDP header)
+                    try {
+                        val copy = pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
+                        outboundSocket.send(DatagramPacket(copy, copy.size, upTarget))
+                    } catch (_: Exception) {}
                 } else {
-                    // Transparent protected UDP relay (low-latency gaming, Discord Voice, QUIC)
+                    // Direct protected UDP relay (low-latency gaming, Voice, QUIC)
                     try {
                         val dst = InetAddress.getByName(parsed.addr.hostString)
-                        outboundSocket.send(DatagramPacket(payload, payload.size, dst, parsed.dstPort))
+                        outboundSocket.send(DatagramPacket(parsed.payload, parsed.payload.size, dst, parsed.dstPort))
                     } catch (_: Exception) {}
                 }
             }
@@ -300,16 +368,22 @@ class LocalSocksDnsMux(
                     break
                 }
                 val clientSockAddr = lastClientAddr.get() ?: continue
-                val srcBytes = pkt.address.address
-                val atyp = if (srcBytes.size == 16) 0x04 else 0x01
-                val header = ByteArray(6 + srcBytes.size)
-                header[3] = atyp.toByte()
-                System.arraycopy(srcBytes, 0, header, 4, srcBytes.size)
-                header[4 + srcBytes.size] = ((pkt.port ushr 8) and 0xFF).toByte()
-                header[5 + srcBytes.size] = (pkt.port and 0xFF).toByte()
-                val outBytes = ByteArray(header.size + pkt.length)
-                System.arraycopy(header, 0, outBytes, 0, header.size)
-                System.arraycopy(pkt.data, pkt.offset, outBytes, header.size, pkt.length)
+                val outBytes = if (upTarget != null) {
+                    // Already framed with SOCKS5 UDP header by upstream usque / sing-box
+                    pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
+                } else {
+                    val srcBytes = pkt.address.address
+                    val atyp = if (srcBytes.size == 16) 0x04 else 0x01
+                    val header = ByteArray(6 + srcBytes.size)
+                    header[3] = atyp.toByte()
+                    System.arraycopy(srcBytes, 0, header, 4, srcBytes.size)
+                    header[4 + srcBytes.size] = ((pkt.port ushr 8) and 0xFF).toByte()
+                    header[5 + srcBytes.size] = (pkt.port and 0xFF).toByte()
+                    ByteArray(header.size + pkt.length).also { merged ->
+                        System.arraycopy(header, 0, merged, 0, header.size)
+                        System.arraycopy(pkt.data, pkt.offset, merged, header.size, pkt.length)
+                    }
+                }
                 try {
                     synchronized(relaySocket) {
                         if (!relaySocket.isClosed) {
@@ -321,17 +395,20 @@ class LocalSocksDnsMux(
         }
 
         try {
-            // Keep UDP association alive until the TCP control socket closes
             client.soTimeout = 0
             val tmp = ByteArray(16)
             while (running.get() && clientIn.read(tmp) >= 0) {
-                // Control socket stays silent per RFC 1928
+                // Keep association alive until TCP control socket closes
             }
         } catch (_: Exception) {
         } finally {
             alive.set(false)
             activeUdpSockets.remove(relaySocket)
             activeUdpSockets.remove(outboundSocket)
+            if (upCtrl != null) {
+                activeSockets.remove(upCtrl)
+                try { upCtrl.close() } catch (_: Exception) {}
+            }
             try { relaySocket.close() } catch (_: Exception) {}
             try { outboundSocket.close() } catch (_: Exception) {}
             inboundTask.cancel(true)

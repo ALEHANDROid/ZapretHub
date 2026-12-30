@@ -7,6 +7,6 @@
     <string name="tile_on">Активен</string>
     <string name="tile_off">Выкл.</string>
     <string name="notif_channel_name">ZapretHub VPN</string>
-    <string name="notif_channel_desc">Локальный обход DPI и SmartDNS для игр Supercell</string>
+    <string name="notif_channel_desc">Обход DPI, SmartDNS для всех игр и Анти-БС каскад (WARP / sing-box)</string>
     <string name="action_stop">Стоп</string>
 </resources>

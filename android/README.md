@@ -1,33 +1,32 @@
-# ZapretHub Android v1.0.0
+# ZapretHub Android v1.1.0
 
-Нативное Android-приложение (**Android 10+**, Kotlin + Material 3, **без root**) для обхода DPI/ТСПУ и региональных блокировок **всех 7 игр Supercell** в один клик.
+Нативное Android-приложение (**Android 10+**, Kotlin + Material 3, **без root**) для универсального обхода DPI/ТСПУ, региональных ограничений **абсолютно всех игр с блоком по региону `RU`** и работы с мобильными сетями вплоть до жёстких белых списков.
 
-## Возможности
-- **Все 7 игр Supercell (автообнаружение + SmartDNS):**
-  - `Brawl Stars` (`com.supercell.brawlstars`)
-  - `Clash Royale` (`com.supercell.clashroyale`)
-  - `Clash of Clans` (`com.supercell.clashofclans`)
-  - `Hay Day` (`com.supercell.hayday`)
-  - `Boom Beach` (`com.supercell.boombeach`)
-  - `Squad Busters` (`com.supercell.squadbusters`)
-  - `mo.co` (`com.supercell.moco`)
-  - Домены Supercell (`supercell.com`, `supercellid.com`, `brawlstarsgame.com`, `clashroyaleapp.com`, `clashofclans.com`, `haydaygame.com`, `boombeachgame.com`, `squadbustersgame.com`, `moco.game` и др.) автоматически резолвятся через шифрованный **Xbox-DNS DoH** (`https://xbox-dns.ru/dns-query`, прямые bootstrap-IP `111.88.96.54 / 111.88.96.55` с полной проверкой TLS/SNI).
-- **Обход DPI без смены IP (`ciadpi` + `hev-socks5-tunnel`):**
-  - Локальный `VpnService` направляет TCP-трафик через `ciadpi` (`hufrea/byedpi v0.17.3`, 3 пресета: *Авто*, *Disorder + TLSrec*, *OOB + TLSrec*).
-  - Игровой UDP (не-53) проходит напрямую через `protect()` с минимальной задержкой.
-  - `.ru`, `.su`, `.рф` резолвятся через **Яндекс DoH**, а российские банки, Госуслуги, Ozon, Wildberries, Яндекс, VK и Avito **по умолчанию исключены из VPN**.
-- **3 режима работы:**
-  - *Всё сразу: DPI + Supercell SmartDNS* (по умолчанию);
-  - *Только Supercell / SmartDNS* (минимальный расход батареи, нулевая нагрузка DPI);
+## Возможности `v1.1.0`
+- **Универсальный SmartDNS (`ALL_NON_RU` по умолчанию):**
+  - В отличие от `v1.0.0`, через каскад SmartDNS DoH идут **все домены, кроме `.ru`, `.su`, `.рф`**. Это автоматически покрывает не только 7 игр Supercell, а **любую игру и игровой лаунчер**, использующий DNS-геоблокировку по региону `RU`.
+  - Автоматический failover DNS-over-HTTPS: **свой DoH → выбранный → Xbox-DNS (`111.88.96.54`) → Comss.one (`195.133.25.16`) → Cloudflare (`1.1.1.1`)**. При активном туннеле (`usque` / `sing-box`) DoH-запросы туннелируются прямо через SOCKS5.
+  - `.ru`, `.su`, `.рф` остаются на **Яндекс DoH**, а банки РФ, Госуслуги, Ozon, Wildberries, Яндекс, VK и Avito **по умолчанию исключены из VPN**.
+  - Автоматическое определение **27 популярных игр и платформ** (Supercell ×7, Riot Wild Rift / TFT / LoR, Epic Fortnite / Store, Activision CoD Mobile / Warzone, Blizzard Hearthstone / Diablo Immortal / Warcraft Rumble, EA FC Mobile, Roblox, Minecraft, Xbox App, PS App / Remote Play, WB Games, Pokémon GO, Steam).
+- **Автокаскад Анти-БС (`AUTO_WHITELIST_CASCADE`, по умолчанию):**
+  1. **DPI (`ciadpi`) + универсальный SmartDNS** — минимальная задержка (игровой UDP идёт напрямую через `protect()`), лучшее решение на обычных сетях.
+  2. **Встроенный Cloudflare WARP MASQUE HTTP/2 (`usque v5.0.0`, `arm64-v8a`, MIT)** — если SmartDNS заблокирован оператором, автоматически поднимает полный TCP+UDP не-RU туннель (`SOCKS5 UDP ASSOCIATE` + туннелированный DoH).
+  3. **Встроенный `sing-box v1.14.12` (GPLv3)** — поддержка пользовательских профилей **`vless://` (Reality, TLS, WS, gRPC, HTTPUpgrade, HTTP/2)**, `trojan://`, `ss://`, `socks5://`, `http://`/`https://`, переопределение TLS **SNI** (например, разрешённый RU-SNI для CDN/Reality) и **TLS fragmentation** (`fragment` + `record_fragment` для обычного TLS).
+- **Честно про жёсткие белые списки мобильных операторов:**
+  - Если оператор сбрасывает **все** не-RU IP-адреса и пропускает только разрешённый список SNI/IP, **ни `ciadpi`, ни обычный SmartDNS физически не смогут пробить такой фильтр**.
+  - В этом случае приложение честно уведомляет об обнаружении белого списка и предлагает подключить **свой доступный релей** (`VLESS + Reality` с разрешённым RU-SNI или CDN WS/gRPC) в разделе *Настройки → «Анти-БС / Прокси»*.
+- **6 режимов работы:**
+  - *Автокаскад Анти-БС: DPI+SmartDNS → WARP h2 → sing-box* (по умолчанию);
+  - *DPI (`ciadpi`) + универсальный SmartDNS*;
+  - *Только SmartDNS* (минимальный расход батареи);
+  - *WARP MASQUE h2 (`usque`, полный TCP+UDP, `arm64`)*;
+  - *Свой прокси `sing-box` (жёсткий белый список)*;
   - *Только DPI-обход* (YouTube / Discord / Twitch).
-- **Per-App маршрутизация и поиск приложений:**
-  - Режим «Все кроме исключений» или «Только выбранные» с кнопками быстрого выбора **«Все Supercell»** и **«Банки РФ»**.
-- **Плитка быстрых настроек (Quick Settings Tile):** включение и выключение прямо из шторки Android.
-- **Проверка Supercell DNS и помощник Private DNS:** проверка ответа Xbox-DNS DoH прямо из приложения и копирование `xbox-dns.ru` в один тап.
+- **Per-App маршрутизация, поиск, Quick Settings Tile, проверка сети и Private DNS.**
 
 ## Как работает внутри
 ```text
-Android Apps (Supercell, YouTube, Discord, ...)
+Android Apps (любые игры с RU-блоком, YouTube, Discord, ...)
       │
       ▼
   VpnService TUN (198.18.0.1, DNS 198.18.0.2)
@@ -37,20 +36,21 @@ Android Apps (Supercell, YouTube, Discord, ...)
       │
       ▼
   LocalSocksDnsMux (127.0.0.1:10808)
-   ├── UDP/53 (DNS)  ──► SmartDohResolver (HTTPS DoH, protect())
-   │                       ├─ Supercell / игры  ──► Xbox-DNS DoH
-   │                       ├─ .ru / .su / .рф   ──► Яндекс DoH
-   │                       └─ Остальное         ──► Xbox-DNS / Cloudflare DoH
-   ├── TCP           ──► ciadpi (127.0.0.1:10809, MIT) либо прямой protect()
-   └── UDP (игры)    ──► прямой protect() DatagramSocket (низкий пинг)
+   ├── UDP/53 (DNS)  ──► SmartDohResolver (HTTPS DoH, direct либо через SOCKS5)
+   │                       ├─ Все не-.ru / игры ──► Custom → Xbox-DNS → Comss → CF
+   │                       └─ .ru / .su / .рф   ──► Яндекс DoH
+   ├── TCP           ──► ciadpi (:10809) | usque (:10810) | sing-box (:10811) | direct
+   └── UDP (игры)    ──► direct protect()  | SOCKS5 UDP ASSOCIATE (:10810 / :10811)
 ```
 
 ## Сборка APK
-Сборка полностью автоматизирована через GitHub Actions ([`.github/workflows/android.yml`](../.github/workflows/android.yml)): компилируются нативные `libciadpi.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`) и `libhev-socks5-tunnel.so` с выравниванием страниц `16 KB` (совместимость с Android 15/16), затем собирается `ZapretHub-Android.apk` + `.sha256`.
+Сборка полностью автоматизирована через GitHub Actions ([`.github/workflows/android.yml`](../.github/workflows/android.yml)): компилируются `libciadpi.so` и `libhev-socks5-tunnel.so` (с поддержкой страниц `16 KB`), а также загружаются с проверкой `SHA-256` официальные `libusque.so` (`arm64-v8a`, MIT) и `libsingbox.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, GPLv3).
 
 ## Примечание про Android Private DNS
-Если в настройках Android вручную задан другой *«Персональный DNS-сервер»* (DoT), он может перекрывать DNS внутри VPN. В этом случае нажмите кнопку **«Private DNS»** на главном экране — она скопирует `xbox-dns.ru` и откроет настройки сети.
+Если в настройках Android вручную задан *«Персональный DNS-сервер»* (DoT), он может перекрывать DNS внутри VPN. Кнопка **«Private DNS»** копирует `xbox-dns.ru` и открывает настройки сети.
 
 ## Сторонние лицензии
 - [`hufrea/byedpi`](https://github.com/hufrea/byedpi) (`ciadpi` v0.17.3) — лицензия **MIT**
 - [`heiher/hev-socks5-tunnel`](https://github.com/heiher/hev-socks5-tunnel) (v2.21.0) — лицензия **MIT**
+- [`Diniboy1123/usque`](https://github.com/Diniboy1123/usque) (v5.0.0, `arm64-v8a`) — лицензия **MIT**
+- [`SagerNet/sing-box`](https://github.com/SagerNet/sing-box) (v1.14.12) — лицензия **GPLv3**

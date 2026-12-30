@@ -39,11 +39,11 @@
   - *Спасение (Tor)* (автокаскад восстановления, встроенный Tor с Snowflake/obfs4/meek/webtunnel, Kick Smart Split-PAC, Psiphon, opt-in подписки, оффлайн-справочник).
 - **Резервное расширение:** в [`extensions/kick-bypass/`](extensions/kick-bypass/) лежит лёгкое открытое MV3-расширение (без сторонних серверов и обфускации) для прямых эфиров Kick без Psiphon. При включённом ZapretHub v1.5.1 его установка не требуется.
 
-## Android-версия (Supercell + DPI)
-В папке [`android/`](android/) добавлена мобильная версия **ZapretHub Android v1.0.0** (Kotlin + Material 3, Android 10+, **без root**):
-- **Обход региональной блокировки всех 7 игр Supercell** (`Brawl Stars`, `Clash Royale`, `Clash of Clans`, `Hay Day`, `Boom Beach`, `Squad Busters`, `mo.co`) через встроенный шифрованный **Xbox-DNS DoH** (`https://xbox-dns.ru/dns-query`, прямые bootstrap-IP с проверкой TLS/SNI).
-- **Обход DPI без смены IP** (`hufrea/byedpi` `ciadpi v0.17.3` + `heiher/hev-socks5-tunnel v2.21.0`, обе библиотеки под лицензией MIT, поддержка страниц 16 KB для Android 15/16).
-- **Per-App маршрутизация** (российские банки, Госуслуги, Ozon/WB, `.ru` автоматически идут напрямую), плитка быстрых настроек в шторке и проверка Supercell DNS прямо из приложения.
+## Android-версия (все игры + Анти-БС + DPI)
+В папке [`android/`](android/) добавлена мобильная версия **ZapretHub Android v1.1.0** (Kotlin + Material 3, Android 10+, **без root**):
+- **Обход региональной блокировки абсолютно всех игр с блоком по региону `RU`** (по умолчанию режим `ALL_NON_RU`: все домены, кроме `.ru`/`.su`/`.рф`, идут через failover **свой DoH → Xbox-DNS → Comss.one → Cloudflare**; автоопределение 27 популярных игр, включая Supercell ×7, Riot, Epic/Fortnite, Activision, Blizzard, EA, Roblox, Xbox, PS, WB, Pokémon GO, Steam).
+- **Автокаскад Анти-БС:** `ciadpi` + SmartDNS → встроенный **`usque v5.0.0` (Cloudflare WARP MASQUE HTTP/2, MIT, `arm64-v8a`, TCP+UDP)** → пользовательский **`sing-box v1.14.12` (GPLv3: `VLESS/Reality/WS/gRPC/HTTPUpgrade`, `Trojan`, `SS`, `SOCKS5`, `HTTP`, переопределение SNI и TLS-фрагментация)** для прохождения жёстких белых списков мобильных операторов через доступный релей.
+- **Per-App маршрутизация** (российские банки, Госуслуги, Ozon/WB, `.ru` автоматически идут напрямую), плитка быстрых настроек в шторке и многоуровневая проверка сети прямо из приложения.
 - Автоматическая сборка APK в GitHub Actions: [`.github/workflows/android.yml`](.github/workflows/android.yml) (артефакт `ZapretHub-Android.apk` и релизы по тегам `android-v*.*.*`). Подробнее — в [`android/README.md`](android/README.md).
 
 ## Готовая сборка

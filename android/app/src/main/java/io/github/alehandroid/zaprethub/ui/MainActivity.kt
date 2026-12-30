@@ -21,12 +21,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.alehandroid.zaprethub.BuildConfig
-import io.github.alehandroid.zaprethub.R
 import io.github.alehandroid.zaprethub.core.AppPreferences
 import io.github.alehandroid.zaprethub.core.AppUpdateChecker
 import io.github.alehandroid.zaprethub.core.BypassConfig
 import io.github.alehandroid.zaprethub.core.BypassMode
 import io.github.alehandroid.zaprethub.core.DohProvider
+import io.github.alehandroid.zaprethub.core.SmartDnsScope
 import io.github.alehandroid.zaprethub.core.SmartDohResolver
 import io.github.alehandroid.zaprethub.databinding.ActivityMainBinding
 import io.github.alehandroid.zaprethub.vpn.VpnRunState
@@ -62,18 +62,21 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = AppPreferences(this)
-        binding.txtVersionBadge.text = "Android v${BuildConfig.VERSION_NAME} • DPI + Supercell"
-        binding.switchSupercell.isChecked = prefs.supercellSmartDnsEnabled
+        binding.txtVersionBadge.text = "Android v${BuildConfig.VERSION_NAME} • Все игры + Анти-БС"
+        binding.switchSmartDns.isChecked = prefs.smartDnsEnabled
 
         binding.btnPower.setOnClickListener { onPowerClicked() }
         binding.btnOpenSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+        binding.btnConfigureAntiWl.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
         binding.btnSelectApps.setOnClickListener {
             startActivity(Intent(this, AppSelectorActivity::class.java))
         }
-        binding.switchSupercell.setOnCheckedChangeListener { _, checked ->
-            prefs.supercellSmartDnsEnabled = checked
+        binding.switchSmartDns.setOnCheckedChangeListener { _, checked ->
+            prefs.smartDnsEnabled = checked
             if (ZapretVpnService.status.value.state == VpnRunState.RUNNING) {
                 val restart = Intent(this, ZapretVpnService::class.java).apply {
                     action = ZapretVpnService.ACTION_RESTART
@@ -81,12 +84,12 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, restart)
             }
             binding.txtFooter.text = if (checked) {
-                "Обход региона Supercell (Xbox-DNS DoH) включён"
+                "Универсальный обход региона (SmartDNS) включён"
             } else {
-                "Обход региона Supercell выключен"
+                "Обход региона через SmartDNS выключен"
             }
         }
-        binding.btnProbeSupercell.setOnClickListener { runSupercellDnsProbe() }
+        binding.btnProbeAll.setOnClickListener { runMultiLayerNetworkProbe() }
         binding.btnPrivateDns.setOnClickListener { copyPrivateDnsAndOpenSettings() }
         binding.btnOpenRelease.setOnClickListener {
             if (latestReleaseUrl.isNotBlank()) openUrl(latestReleaseUrl)
@@ -99,15 +102,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         requestNotificationsIfNeeded()
-        refreshInstalledSupercellGames()
+        refreshInstalledGames()
+        updateDnsSubtitle()
         observeVpnStatus()
         checkUpdatesInBackground()
     }
 
     override fun onResume() {
         super.onResume()
-        binding.switchSupercell.isChecked = prefs.supercellSmartDnsEnabled
-        refreshInstalledSupercellGames()
+        binding.switchSmartDns.isChecked = prefs.smartDnsEnabled
+        refreshInstalledGames()
         updateDnsSubtitle()
     }
 
@@ -123,6 +127,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStatus(snap: VpnStatusSnapshot) {
         val ringBg = (binding.powerRing.background?.mutate() as? GradientDrawable)
+        binding.whitelistBanner.visibility = if (snap.whitelistWarning) View.VISIBLE else View.GONE
+
         when (snap.state) {
             VpnRunState.RUNNING -> {
                 ringBg?.setColor(0xFF0D3326.toInt())
@@ -134,13 +140,17 @@ class MainActivity : AppCompatActivity() {
                 binding.txtHeadline.text = "Свободный интернет"
                 binding.txtSubline.text = snap.detail.ifBlank { "Обход активен" }
 
-                val dpiOn = snap.mode != BypassMode.SUPERCELL_DNS_ONLY
-                setDot(binding.dotMedia, binding.txtMediaStatus, dpiOn, if (dpiOn) "Активен" else "Пропущен")
+                val engineLabel = snap.activeEngine.ifBlank { "Активен" }
+                setDot(binding.dotMedia, binding.txtMediaStatus, true, engineLabel)
                 setDot(
-                    binding.dotSupercell,
-                    binding.txtSupercellStatus,
-                    snap.supercellActive,
-                    if (snap.supercellActive) "SmartDNS" else "Выкл."
+                    binding.dotGames,
+                    binding.txtGamesStatus,
+                    snap.smartDnsActive,
+                    if (snap.smartDnsActive) {
+                        if (prefs.smartDnsScope == SmartDnsScope.ALL_NON_RU) "Все не-.ru" else "Каталог"
+                    } else {
+                        "Выкл."
+                    }
                 )
                 setDot(binding.dotDns, binding.txtDnsStatus, true, "DoH")
                 binding.txtFooter.text = "Подключено • ${snap.detail}"
@@ -163,10 +173,11 @@ class MainActivity : AppCompatActivity() {
                 binding.btnPower.text = "⏻\nВКЛЮЧИТЬ"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF1B2538.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFFF43F5E.toInt())
-                binding.txtHeadline.text = "Ошибка запуска"
+                binding.txtHeadline.text = if (snap.whitelistWarning) "Жёсткий белый список" else "Ошибка запуска"
                 binding.txtSubline.text = snap.detail
+                if (snap.whitelistWarning) binding.txtWhitelistBanner.text = snap.detail
                 setDot(binding.dotMedia, binding.txtMediaStatus, false, "Ошибка")
-                setDot(binding.dotSupercell, binding.txtSupercellStatus, false, "Ошибка")
+                setDot(binding.dotGames, binding.txtGamesStatus, false, "Ошибка")
                 setDot(binding.dotDns, binding.txtDnsStatus, false, "Ошибка")
                 binding.txtFooter.text = snap.detail
             }
@@ -178,12 +189,21 @@ class MainActivity : AppCompatActivity() {
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF1B2538.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFF475569.toInt())
                 binding.txtHeadline.text = "Защита выключена"
-                binding.txtSubline.text = "DPI-обход и SmartDNS для всех 7 игр Supercell в 1 клик"
+                binding.txtSubline.text = modeHint(prefs.bypassMode)
                 setDot(binding.dotMedia, binding.txtMediaStatus, null, "Выкл.")
-                setDot(binding.dotSupercell, binding.txtSupercellStatus, null, "Готово")
+                setDot(binding.dotGames, binding.txtGamesStatus, null, "Готово")
                 setDot(binding.dotDns, binding.txtDnsStatus, null, "Не пров.")
             }
         }
+    }
+
+    private fun modeHint(mode: BypassMode): String = when (mode) {
+        BypassMode.AUTO_WHITELIST_CASCADE -> "Автокаскад: DPI + все игры SmartDNS → WARP h2 → sing-box"
+        BypassMode.DPI_AND_ALL_SMARTDNS -> "DPI (ciadpi) + универсальный SmartDNS для всех игр"
+        BypassMode.SMARTDNS_ONLY -> "Только SmartDNS (минимальный расход батареи)"
+        BypassMode.WARP_MASQUE_H2 -> "Встроенный WARP MASQUE h2 (полный TCP+UDP)"
+        BypassMode.CUSTOM_SINGBOX -> "Анти-БС: пользовательский профиль sing-box"
+        BypassMode.DPI_ONLY -> "Только DPI-обход (YouTube / Discord / Twitch)"
     }
 
     private fun setDot(dot: View, label: android.widget.TextView, state: Boolean?, text: String) {
@@ -229,10 +249,10 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun refreshInstalledSupercellGames() {
+    private fun refreshInstalledGames() {
         val pm = packageManager
         val installed = mutableListOf<String>()
-        for (game in BypassConfig.SUPERCELL_GAMES) {
+        for (game in BypassConfig.KNOWN_GEO_GAMES) {
             val exists = try {
                 pm.getPackageInfo(game.packageName, 0)
                 true
@@ -242,56 +262,72 @@ class MainActivity : AppCompatActivity() {
             if (exists) installed.add(game.title)
         }
 
-        if (installed.isNotEmpty()) {
-            binding.txtSupercellSubtitle.text = "Найдено на устройстве: ${installed.size} из ${BypassConfig.SUPERCELL_GAMES.size}"
-            binding.txtSupercellGamesList.text = "Установлены: ${installed.joinToString(", ")}\nПрофили готовы для всех 7 игр (вкл. Squad Busters и mo.co)."
+        val scopeText = if (prefs.smartDnsScope == SmartDnsScope.ALL_NON_RU) {
+            "Охват: ВСЕ не-.ru домены (подходит для любой игры с блоком RU)."
         } else {
-            binding.txtSupercellSubtitle.text = "Brawl Stars, Clash, Hay Day, mo.co и др."
-            binding.txtSupercellGamesList.text = "Поддерживаются все 7 игр: " +
-                BypassConfig.SUPERCELL_GAMES.joinToString(", ") { it.title }
+            "Охват: расширенный каталог игр и сервисов (${BypassConfig.SMART_DNS_DOMAINS.size} доменов)."
+        }
+
+        if (installed.isNotEmpty()) {
+            binding.txtGamesSubtitle.text = "Найдено игр: ${installed.size} из ${BypassConfig.KNOWN_GEO_GAMES.size}"
+            binding.txtGamesList.text = "На устройстве: ${installed.joinToString(", ")}\n$scopeText"
+        } else {
+            binding.txtGamesSubtitle.text = "Все не-.ru домены + каталог 27 игр"
+            binding.txtGamesList.text = "Supercell, Riot, Epic/Fortnite, CoD, Blizzard, EA, Roblox, Xbox, PS, WB и любая другая игра.\n$scopeText"
         }
     }
 
     private fun updateDnsSubtitle() {
-        binding.txtDnsSubtitle.text = "Supercell: Xbox-DNS • Основной: ${prefs.defaultDoh.displayName}"
+        val customNote = if (prefs.customDohUrl.isNotBlank()) "Свой DoH → " else ""
+        binding.txtDnsSubtitle.text = "${customNote}${prefs.defaultDoh.displayName} → резерв • .ru через Яндекс"
     }
 
-    private fun runSupercellDnsProbe() {
-        binding.btnProbeSupercell.isEnabled = false
-        binding.txtProbeResult.text = "Проверяю Xbox-DNS DoH для серверов Supercell..."
+    private fun runMultiLayerNetworkProbe() {
+        binding.btnProbeAll.isEnabled = false
+        binding.txtProbeResult.text = "Проверяю Xbox-DNS, Comss.one, Cloudflare и игровые серверы..."
         lifecycleScope.launch {
-            val (xboxOk, detail, smartDiff) = withContext(Dispatchers.IO) {
+            val (anyOk, summary, whitelistLikely) = withContext(Dispatchers.IO) {
                 val resolver = SmartDohResolver(
                     protectSocket = { true },
-                    supercellSmartDnsEnabled = { true },
-                    defaultProvider = { DohProvider.XBOX_DNS }
+                    smartDnsEnabled = { true },
+                    smartDnsScope = { prefs.smartDnsScope },
+                    defaultProvider = { prefs.defaultDoh },
+                    customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
                 )
-                val bsXbox = resolver.probeIpv4("gamea.brawlstarsgame.com", DohProvider.XBOX_DNS)
-                val bsCf = resolver.probeIpv4("gamea.brawlstarsgame.com", DohProvider.CLOUDFLARE)
-                val crXbox = resolver.probeIpv4("game.clashroyaleapp.com", DohProvider.XBOX_DNS)
-                val ok = bsXbox.isNotEmpty() || crXbox.isNotEmpty()
-                val diff = bsXbox.isNotEmpty() && bsCf.isNotEmpty() && bsXbox.first() != bsCf.first()
-                val text = if (!ok) {
-                    "Xbox-DNS DoH недоступен (проверьте интернет или сеть оператора)."
+                val xboxBs = resolver.probeIpv4("gamea.brawlstarsgame.com", DohProvider.XBOX_DNS)
+                val comssRiot = resolver.probeIpv4("auth.riotgames.com", DohProvider.COMSS_DNS)
+                val cfEpic = resolver.probeIpv4("api.epicgames.dev", DohProvider.CLOUDFLARE)
+                val xboxWb = resolver.probeIpv4("prod-network-api.wbagora.com", DohProvider.XBOX_DNS)
+
+                val okXbox = xboxBs.isNotEmpty() || xboxWb.isNotEmpty()
+                val okComss = comssRiot.isNotEmpty()
+                val okCf = cfEpic.isNotEmpty()
+                val any = okXbox || okComss || okCf
+
+                val text = if (!any) {
+                    "Ни Xbox-DNS, ни Comss.one, ни Cloudflare DoH недоступны! Похоже на жёсткий белый список оператора — добавьте VLESS/Reality (RU-SNI/CDN) в Настройках."
                 } else {
-                    val bsIp = bsXbox.firstOrNull() ?: "—"
-                    val crIp = crXbox.firstOrNull() ?: "—"
-                    if (diff) {
-                        "SmartDNS работает: Brawl Stars → $bsIp, Clash Royale → $crIp (вместо прямого ${bsCf.first()})."
-                    } else {
-                        "Xbox-DNS DoH отвечает: Brawl Stars → $bsIp, Clash Royale → $crIp."
+                    buildString {
+                        append("Xbox-DNS: ").append(if (okXbox) "OK (${xboxBs.firstOrNull() ?: xboxWb.firstOrNull()})" else "недост.")
+                        append(" • Comss: ").append(if (okComss) "OK (${comssRiot.firstOrNull()})" else "недост.")
+                        append(" • CF: ").append(if (okCf) "OK (${cfEpic.firstOrNull()})" else "недост.")
+                        if (!okXbox && !okComss && okCf) {
+                            append("\nSmartDNS ограничен — включите WARP MASQUE h2 или sing-box.")
+                        }
                     }
                 }
-                Triple(ok, text, diff)
+                Triple(any, text, !any)
             }
-            binding.txtProbeResult.text = detail
+            binding.txtProbeResult.text = summary
+            binding.whitelistBanner.visibility = if (whitelistLikely) View.VISIBLE else View.GONE
+            if (whitelistLikely) binding.txtWhitelistBanner.text = summary
             setDot(
                 binding.dotDns,
                 binding.txtDnsStatus,
-                xboxOk,
-                if (xboxOk) (if (smartDiff) "SmartDNS OK" else "DoH OK") else "Ошибка"
+                anyOk,
+                if (anyOk) "DoH OK" else "Блок/БС"
             )
-            binding.btnProbeSupercell.isEnabled = true
+            binding.btnProbeAll.isEnabled = true
         }
     }
 
