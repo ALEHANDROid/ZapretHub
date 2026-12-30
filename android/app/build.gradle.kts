@@ -17,10 +17,20 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
+
+        splits {
+            abi {
+                enable = true
+                reset()
+                include("arm64-v8a")
+                universalApk = false
+            }
+        }
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-    val hasReleaseSigning = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+    val hasReleaseSigning = System.getenv("HAS_RELEASE_KEYSTORE") == "true" &&
+        !keystorePath.isNullOrBlank() && file(keystorePath).exists()
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -73,6 +83,12 @@ android {
         viewBinding = true
         buildConfig = true
     }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -84,4 +100,18 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:2.0.21")
+    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.10.0")
+    testImplementation("androidx.test.ext:junit:1.2.1")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.5.2")
+    androidTestImplementation("androidx.test:rules:1.5.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.2.0")
+}
+
+tasks.named("test") {
+    useJUnitPlatform()
 }
