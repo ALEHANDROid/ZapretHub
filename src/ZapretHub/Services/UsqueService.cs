@@ -2,21 +2,22 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 
 namespace ZapretHub.Services;
 
 /// <summary>
 /// Manages the embedded portable Cloudflare WARP client (Diniboy1123/usque, MIT)
-/// in loopback HTTP-proxy mode over MASQUE HTTP/2 so Psiphon can bootstrap past
-/// TSPU without requiring Cloudflare WARP Desktop installation or TUN adapters.
+/// in loopback HTTP-proxy mode over MASQUE HTTP/2 so Split-PAC and Psiphon can
+/// bootstrap past TSPU without installing Cloudflare WARP Desktop or TUN adapters.
 /// </summary>
 public static class UsqueService
 {
+    private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
     private static readonly object Sync = new();
     private static Process? _proc;
     private static int _activePort;
     private static string _lastLogLine = "";
+    private static string _lastStatus = "Остановлен";
 
     public static string ConfigPath => Path.Combine(ConfigService.AppDataDir, "usque-config.json");
 
@@ -24,61 +25,58 @@ public static class UsqueService
     {
         get
         {
-            lock (Sync) return _proc is { HasExited: false };
+            lock (Sync)
+            {
+                try { return _proc is { HasExited: false }; }
+                catch { return false; }
+            }
         }
     }
 
-    public static int ActivePort
-    {
-        get
-        {
-            lock (Sync) return _activePort;
-        }
-    }
+    public static int ActivePort { get { lock (Sync) return _activePort; } }
+    public static string LastStatus { get { lock (Sync) return _lastStatus; } }
 
-    public static string LastStatus { get; private set; } = "Остановлен";
-
-    public static string FindUsqueExe()
-    {
-        var embedded = ConfigService.EmbeddedUsquePath;
-        return File.Exists(embedded) ? embedded : "";
-    }
+    public static string FindUsqueExe() =>
+        File.Exists(ConfigService.EmbeddedUsquePath) ? ConfigService.EmbeddedUsquePath : "";
 
     public static async Task<(bool Ok, int Port, string Message)> StartAsync(
         int preferredPort = 40010,
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        int existingPort;
-        lock (Sync)
-        {
-            existingPort = (_proc is { HasExited: false } && _activePort > 0) ? _activePort : 0;
-        }
-        if (existingPort > 0 && await CanConnectLoopbackAsync(existingPort, 300))
-            return (true, existingPort, LastStatus);
-
-        var exe = FindUsqueExe();
-        if (string.IsNullOrEmpty(exe))
-        {
-            LastStatus = "usque.exe не найден в core\\";
-            return (false, 0, LastStatus);
-        }
-
-        Stop();
-
+        await LifecycleGate.WaitAsync(ct);
         try
         {
-            var (regOk, regErr) = await EnsureRegisteredAsync(exe, progress, ct);
-            if (!regOk)
+            int existingPort;
+            lock (Sync)
             {
-                LastStatus = $"Ошибка регистрации usque: {regErr}";
+                existingPort = (_proc is { HasExited: false } && _activePort > 0) ? _activePort : 0;
+            }
+            if (existingPort > 0 && await NetworkHelpers.CanConnectLoopbackAsync(existingPort, 300, ct))
+                return (true, existingPort, LastStatus);
+
+            var exe = FindUsqueExe();
+            if (string.IsNullOrEmpty(exe))
+            {
+                SetStatus("usque.exe не найден в core\\");
                 return (false, 0, LastStatus);
             }
 
-            var port = PickFreePort(preferredPort is >= 1024 and <= 65535 ? preferredPort : 40010);
-            progress?.Report($"Запуск встроенного WARP (usque HTTP/2, 127.0.0.1:{port})...");
-            LastStatus = $"Запуск (127.0.0.1:{port})...";
+            StopCoreSync();
 
+            if (!UsqueHelper.HasValidConfig(ConfigPath))
+                progress?.Report("Регистрация встроенного WARP (usque)...");
+
+            var (regOk, regErr) = await UsqueHelper.EnsureRegisteredAsync(exe, ConfigPath, ct);
+            if (!regOk)
+            {
+                SetStatus($"Ошибка регистрации usque: {regErr}");
+                return (false, 0, LastStatus);
+            }
+
+            var port = NetworkHelpers.PickFreePort(preferredPort is >= 1024 and <= 65535 ? preferredPort : 40010);
+            progress?.Report($"Запуск встроенного WARP (usque HTTP/2, 127.0.0.1:{port})...");
+            SetStatus($"Запуск (127.0.0.1:{port})...");
             lock (Sync) _lastLogLine = "";
 
             var psi = new ProcessStartInfo(exe)
@@ -102,7 +100,7 @@ public static class UsqueService
             var proc = Process.Start(psi);
             if (proc == null)
             {
-                LastStatus = "Не удалось запустить usque.exe";
+                SetStatus("Не удалось запустить usque.exe");
                 return (false, 0, LastStatus);
             }
 
@@ -116,6 +114,26 @@ public static class UsqueService
                 if (!string.IsNullOrWhiteSpace(e.Data))
                     lock (Sync) _lastLogLine = e.Data.Trim();
             };
+            proc.Exited += (_, _) =>
+            {
+                lock (Sync)
+                {
+                    if (ReferenceEquals(_proc, proc))
+                    {
+                        _proc = null;
+                        _activePort = 0;
+                        _lastStatus = "Остановлен";
+                    }
+                }
+                try { proc.Dispose(); } catch { }
+            };
+            proc.EnableRaisingEvents = true;
+            if (proc.HasExited)
+            {
+                try { proc.Dispose(); } catch { }
+                SetStatus("usque.exe завершился сразу после запуска");
+                return (false, 0, LastStatus);
+            }
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
 
@@ -130,31 +148,46 @@ public static class UsqueService
             {
                 string detail;
                 lock (Sync) detail = _lastLogLine;
-                Stop();
-                LastStatus = string.IsNullOrEmpty(detail)
+                StopCoreSync();
+                SetStatus(string.IsNullOrEmpty(detail)
                     ? "usque не успел подключиться"
-                    : $"usque не подключился: {Truncate(detail, 120)}";
+                    : $"usque не подключился: {NetworkHelpers.Truncate(detail, 120)}");
                 return (false, 0, LastStatus);
             }
 
-            LastStatus = $"Активен (127.0.0.1:{port}, HTTP/2)";
+            SetStatus($"Активен (127.0.0.1:{port}, HTTP/2)");
             progress?.Report($"Встроенный WARP (usque) готов ({port})");
             return (true, port, LastStatus);
         }
         catch (OperationCanceledException)
         {
-            Stop();
+            StopCoreSync();
             return (false, 0, "Отменено.");
         }
         catch (Exception ex)
         {
-            Stop();
-            LastStatus = $"Ошибка usque: {ex.Message}";
+            StopCoreSync();
+            SetStatus($"Ошибка usque: {ex.Message}");
             return (false, 0, LastStatus);
+        }
+        finally
+        {
+            LifecycleGate.Release();
         }
     }
 
     public static void Stop()
+    {
+        if (!LifecycleGate.Wait(TimeSpan.FromSeconds(3)))
+        {
+            StopCoreSync();
+            return;
+        }
+        try { StopCoreSync(); }
+        finally { LifecycleGate.Release(); }
+    }
+
+    private static void StopCoreSync()
     {
         Process? procToKill;
         lock (Sync)
@@ -163,80 +196,8 @@ public static class UsqueService
             _proc = null;
             _activePort = 0;
         }
-
-        if (procToKill != null)
-        {
-            try
-            {
-                if (!procToKill.HasExited)
-                {
-                    procToKill.Kill(entireProcessTree: true);
-                    procToKill.WaitForExit(2000);
-                }
-            }
-            catch { }
-            finally { procToKill.Dispose(); }
-        }
-
-        LastStatus = "Остановлен";
-    }
-
-    private static async Task<(bool Ok, string Error)> EnsureRegisteredAsync(
-        string exe,
-        IProgress<string>? progress,
-        CancellationToken ct)
-    {
-        try
-        {
-            if (File.Exists(ConfigPath) && new FileInfo(ConfigPath).Length > 50)
-                return (true, "");
-        }
-        catch { }
-
-        Directory.CreateDirectory(ConfigService.AppDataDir);
-        progress?.Report("Регистрация встроенного WARP (usque)...");
-
-        var psi = new ProcessStartInfo(exe)
-        {
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add(ConfigPath);
-        psi.ArgumentList.Add("register");
-        psi.ArgumentList.Add("-a");
-
-        using var proc = Process.Start(psi);
-        if (proc == null) return (false, "не удалось запустить usque.exe");
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
-
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-
-        try
-        {
-            await proc.WaitForExitAsync(timeoutCts.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            try { if (!proc.HasExited) proc.Kill(true); } catch { }
-            return (false, "таймаут регистрации (25 с)");
-        }
-
-        var stderr = (await stderrTask).Trim();
-        var stdout = (await stdoutTask).Trim();
-
-        if (proc.ExitCode == 0 && File.Exists(ConfigPath) && new FileInfo(ConfigPath).Length > 50)
-            return (true, "");
-
-        var errText = !string.IsNullOrEmpty(stderr) ? stderr : stdout;
-        var lastLine = errText.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? $"exit {proc.ExitCode}";
-        return (false, Truncate(lastLine, 140));
+        FileIo.KillAndDispose(ref procToKill, 2000);
+        SetStatus("Остановлен");
     }
 
     private static async Task<bool> WaitForWarpTraceAsync(int port, Process proc, CancellationToken ct)
@@ -248,13 +209,15 @@ public static class UsqueService
             ConnectTimeout = TimeSpan.FromSeconds(3)
         };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
+        var sw = Stopwatch.StartNew();
+        var deadline = TimeSpan.FromSeconds(22);
 
-        for (int attempt = 1; attempt <= 15; attempt++)
+        while (sw.Elapsed < deadline)
         {
             ct.ThrowIfCancellationRequested();
             if (proc.HasExited) return false;
 
-            if (await CanConnectLoopbackAsync(port, 300))
+            if (await NetworkHelpers.CanConnectLoopbackAsync(port, 300, ct))
             {
                 try
                 {
@@ -264,45 +227,13 @@ public static class UsqueService
                 }
                 catch { }
             }
-
-            await Task.Delay(800, ct);
+            await Task.Delay(600, ct);
         }
         return false;
     }
 
-    private static async Task<bool> CanConnectLoopbackAsync(int port, int timeoutMs)
+    private static void SetStatus(string status)
     {
-        try
-        {
-            using var tcp = new TcpClient();
-            using var cts = new CancellationTokenSource(timeoutMs);
-            await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token);
-            return tcp.Connected;
-        }
-        catch { return false; }
+        lock (Sync) _lastStatus = status;
     }
-
-    private static int PickFreePort(int preferred)
-    {
-        if (IsPortAvailable(preferred)) return preferred;
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        var port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return port;
-    }
-
-    private static bool IsPortAvailable(int port)
-    {
-        try
-        {
-            using var l = new TcpListener(IPAddress.Loopback, port);
-            l.Start();
-            l.Stop();
-            return true;
-        }
-        catch { return false; }
-    }
-
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 }

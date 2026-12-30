@@ -26,7 +26,7 @@ public static class DiagnosticsService
             MaxConnectionsPerServer = 8
         };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 ZapretHub/2.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"Mozilla/5.0 {NetworkHelpers.DefaultUserAgent}");
         return client;
     }
 
@@ -135,9 +135,18 @@ public static class DiagnosticsService
             sw.Stop();
             res.BytesText = FormatBytes(totalRead);
             res.LatencyText = $"{sw.ElapsedMilliseconds} мс";
-            res.Status = "OK";
-            res.IsOk = true;
-            res.Detail = totalRead >= 65536 ? "64+ КБ без обрыва" : "Ответ получен";
+            if (resp.StatusCode == HttpStatusCode.UnavailableForLegalReasons)
+            {
+                res.Status = "GEO_451";
+                res.IsOk = false;
+                res.Detail = "Региональная блокировка (HTTP 451)";
+            }
+            else
+            {
+                res.Status = "OK";
+                res.IsOk = true;
+                res.Detail = totalRead >= 65536 ? "64+ КБ без обрыва" : "Ответ получен";
+            }
         }
         catch (OperationCanceledException) when (!outerCt.IsCancellationRequested)
         {
@@ -156,7 +165,7 @@ public static class DiagnosticsService
             }
             else
             {
-                var tcpState = await QuickTcp443CheckAsync(url);
+                var tcpState = await QuickTcp443CheckAsync(url, outerCt);
                 res.Status = tcpState ? "TLS_TIMEOUT" : "TCP_BLOCKED";
                 res.Detail = tcpState ? "TCP 443 открыт, таймаут после ClientHello" : "TCP 443 не отвечает (возможен IP-блок)";
             }
@@ -187,13 +196,14 @@ public static class DiagnosticsService
         return res;
     }
 
-    private static async Task<bool> QuickTcp443CheckAsync(string url)
+    private static async Task<bool> QuickTcp443CheckAsync(string url, CancellationToken outerCt)
     {
         try
         {
             var uri = new Uri(url);
             using var tcp = new TcpClient();
-            using var cts = new CancellationTokenSource(1800);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+            cts.CancelAfter(1800);
             await tcp.ConnectAsync(uri.Host, uri.Port > 0 ? uri.Port : 443, cts.Token);
             return tcp.Connected;
         }
@@ -282,21 +292,25 @@ public static class DiagnosticsService
             {
                 foreach (var sub in baseKey.GetSubKeyNames())
                 {
-                    using var sk = baseKey.OpenSubKey(sub);
-                    if (sk == null) continue;
-                    var doh = sk.GetValue("DohFlags");
-                    if (doh != null && Convert.ToInt64(doh) > 0) dohCount++;
-
-                    using var dohSub = sk.OpenSubKey(@"DohInterfaceSettings\Doh");
-                    if (dohSub != null)
+                    try
                     {
-                        foreach (var ipKey in dohSub.GetSubKeyNames())
+                        using var sk = baseKey.OpenSubKey(sub);
+                        if (sk == null) continue;
+                        var doh = sk.GetValue("DohFlags");
+                        if (TryToInt64(doh, out var topFlags) && topFlags > 0) dohCount++;
+
+                        using var dohSub = sk.OpenSubKey(@"DohInterfaceSettings\Doh");
+                        if (dohSub != null)
                         {
-                            using var ik = dohSub.OpenSubKey(ipKey);
-                            var fl = ik?.GetValue("DohFlags");
-                            if (fl != null && (Convert.ToInt64(fl) & 1) == 1) dohCount++;
+                            foreach (var ipKey in dohSub.GetSubKeyNames())
+                            {
+                                using var ik = dohSub.OpenSubKey(ipKey);
+                                var fl = ik?.GetValue("DohFlags");
+                                if (TryToInt64(fl, out var ipFlags) && (ipFlags & 1) == 1) dohCount++;
+                            }
                         }
                     }
+                    catch { }
                 }
             }
         }
@@ -325,21 +339,25 @@ public static class DiagnosticsService
 
         // Hosts duplicates check
         var hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
-        if (File.Exists(hostsPath))
+        try
         {
-            var nonEmpty = File.ReadAllLines(hostsPath)
-                .Select(l => l.Trim())
-                .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith('#'))
-                .ToList();
-            var dupCount = nonEmpty.Count - nonEmpty.Distinct(StringComparer.OrdinalIgnoreCase).Count();
-            items.Add(new ConflictItem
+            if (File.Exists(hostsPath))
             {
-                Severity = dupCount > 0 ? "WARN" : "OK",
-                Name = "Файл hosts",
-                Status = $"{nonEmpty.Count} записей (дублей: {dupCount})",
-                Recommendation = dupCount > 0 ? "Есть дубли/статические IP — проверяйте актуальность для Telegram/Discord" : "Без дублей"
-            });
+                var nonEmpty = File.ReadAllLines(hostsPath)
+                    .Select(l => l.Trim())
+                    .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith('#'))
+                    .ToList();
+                var dupCount = nonEmpty.Count - nonEmpty.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                items.Add(new ConflictItem
+                {
+                    Severity = dupCount > 0 ? "WARN" : "OK",
+                    Name = "Файл hosts",
+                    Status = $"{nonEmpty.Count} записей (дублей: {dupCount})",
+                    Recommendation = dupCount > 0 ? "Есть дубли/статические IP — проверяйте актуальность для Telegram/Discord" : "Без дублей"
+                });
+            }
         }
+        catch { }
 
         // Overlaps in zapret hostlists
         var overlaps = ListsService.FindHostlistOverlaps(zapretDir);
@@ -464,14 +482,26 @@ public static class DiagnosticsService
         "111.88.96.54", "111.88.96.55", "87.228.47.197", "1.1.1.1", "8.8.8.8", "8.8.4.4", "127.0.0.1", "203.0.113.113"
     };
 
+    private static bool TryToInt64(object? raw, out long value)
+    {
+        value = 0;
+        if (raw == null) return false;
+        try { value = Convert.ToInt64(raw); return true; }
+        catch { return false; }
+    }
+
     private static string ScrubSensitiveText(string text)
     {
         if (string.IsNullOrEmpty(text)) return "";
-        // Scrub Windows paths (drive letters / UNC)
-        var s = Regex.Replace(text, @"[A-Za-z]:\\[^\s,;)'""]+", "<path>");
+        // Scrub UNC paths and Windows drive paths (including spaces inside folder names)
+        var s = Regex.Replace(text, @"\\\\[^\s,;)'""]+", "<path>");
+        s = Regex.Replace(s, @"[A-Za-z]:\\(?:[^\r\n\\/:*?""<>|,;)'""]+\\)*[^\r\n\\/:*?""<>|,;)'""]*", "<path>");
         // Scrub IPv4 except known public DNS / loopback / RFC5737 stubs
         s = Regex.Replace(s, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", m =>
             PublicSafeIps.Contains(m.Value) ? m.Value : "<ip>");
+        // Scrub IPv6 literals (except loopback ::1)
+        s = Regex.Replace(s, @"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])", m =>
+            m.Value == "::1" ? m.Value : "<ipv6>");
         return s;
     }
 

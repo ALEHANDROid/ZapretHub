@@ -3,7 +3,7 @@
 ; Source folder expects the prepared ZapretHub-Portable layout (without data\ or user secrets).
 
 #define MyAppName "ZapretHub"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.6.2"
 #define MyAppPublisher "ZapretHub"
 #define MyAppURL "https://github.com/ALEHANDROid/ZapretHub"
 #define MyAppExeName "ZapretHub.exe"
@@ -61,10 +61,12 @@ Name: "{commonprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ZapretHub"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ZapretHub"; Flags: deletevalue uninsdeletevalue
 
 [Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--autostart-on"; Flags: runhidden waituntilterminated; Tasks: autostart
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "ZapretHubCleanup"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""ZapretHub"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "ZapretHubTaskCleanup"

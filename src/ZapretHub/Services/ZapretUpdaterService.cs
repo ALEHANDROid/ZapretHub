@@ -1,7 +1,5 @@
 using System.IO;
-using System.IO.Compression;
 using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -26,6 +24,7 @@ public static class ZapretUpdaterService
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest";
     public const string VersionTextUrl = "https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/.service/version.txt";
     public const string IpsetServiceUrl = "https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt";
+    private const long MaxZapretZipBytes = 250L * 1024 * 1024;
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -91,7 +90,7 @@ public static class ZapretUpdaterService
             {
                 using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 reqCts.CancelAfter(TimeSpan.FromSeconds(12));
-                var json = await SharedClient.GetStringAsync(apiUrl, reqCts.Token);
+                var json = await NetworkHelpers.GetStringHttpsOnlyAsync(SharedClient, apiUrl, reqCts.Token);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
@@ -146,7 +145,7 @@ public static class ZapretUpdaterService
         {
             var localVer = GetLocalVersion(zapretDir);
             progress?.Report($"Распаковываю оффлайн-архив {Path.GetFileName(localZipPath)}...");
-            ExtractZipSafely(localZipPath, tempExtract);
+            SafeZip.ExtractSafely(localZipPath, tempExtract);
 
             var payloadRoot = FindPayloadRoot(tempExtract);
             if (payloadRoot == null)
@@ -174,6 +173,8 @@ public static class ZapretUpdaterService
             return (false, "В релизе не найден ZIP-архив для скачивания.");
         if (!Uri.TryCreate(info.ZipUrl, UriKind.Absolute, out var zipUri) || zipUri.Scheme != Uri.UriSchemeHttps)
             return (false, "Отказано: ссылка на архив должна использовать защищённый протокол HTTPS.");
+        if (string.IsNullOrWhiteSpace(info.ZipSha256))
+            return (false, "Отказано: в ответе GitHub отсутствует контрольная сумма SHA-256 архива (используйте проверенный оффлайн ZIP при необходимости).");
 
         var statusBefore = ZapretServiceManager.GetStatus(zapretDir);
         if (statusBefore.ServiceInstalled && !ZapretServiceManager.IsAdministrator())
@@ -189,21 +190,16 @@ public static class ZapretUpdaterService
             using (var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 dlCts.CancelAfter(TimeSpan.FromSeconds(90));
-                await using var stream = await SharedClient.GetStreamAsync(info.ZipUrl, dlCts.Token);
-                await using var fs = File.Create(tempZip);
-                await stream.CopyToAsync(fs, dlCts.Token);
+                await NetworkHelpers.DownloadHttpsOnlyFileAsync(SharedClient, zipUri.ToString(), tempZip, MaxZapretZipBytes, dlCts.Token);
             }
 
-            if (!string.IsNullOrWhiteSpace(info.ZipSha256))
-            {
-                progress?.Report("Проверяю SHA-256 архива...");
-                var actualHash = ComputeSha256(tempZip);
-                if (!actualHash.Equals(info.ZipSha256, StringComparison.OrdinalIgnoreCase))
-                    return (false, $"Не совпал SHA-256 архива! Ожидался {info.ZipSha256}, получен {actualHash}. Обновление отменено.");
-            }
+            progress?.Report("Проверяю SHA-256 архива...");
+            var actualHash = SafeZip.ComputeSha256(tempZip);
+            if (!actualHash.Equals(info.ZipSha256, StringComparison.OrdinalIgnoreCase))
+                return (false, $"Не совпал SHA-256 архива! Ожидался {info.ZipSha256}, получен {actualHash}. Обновление отменено.");
 
             progress?.Report("Распаковываю и проверяю целостность...");
-            ExtractZipSafely(tempZip, tempExtract);
+            SafeZip.ExtractSafely(tempZip, tempExtract);
 
             var payloadRoot = FindPayloadRoot(tempExtract);
             if (payloadRoot == null)
@@ -231,10 +227,11 @@ public static class ZapretUpdaterService
         IProgress<string>? progress,
         CancellationToken ct)
     {
+        var safeVer = Regex.Replace(localVersion ?? "unknown", @"[^A-Za-z0-9._-]", "_");
         var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
-        var backupDir = Path.Combine(zapretDir, "utils", "backup-zaphub", $"pre-update-{localVersion}-{stamp}");
+        var backupDir = Path.Combine(zapretDir, "utils", "backup-zaphub", $"pre-update-{safeVer}-{stamp}");
         Directory.CreateDirectory(backupDir);
-        progress?.Report("Сохраняю резервную копию настроек и списков...");
+        progress?.Report("Сохраняю резервную копию настроек, списков и ядра...");
         var preservedSnapshots = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var rel in PreservedRelativeFiles)
         {
@@ -245,6 +242,10 @@ public static class ZapretUpdaterService
             Directory.CreateDirectory(Path.GetDirectoryName(bDst)!);
             File.Copy(full, bDst, true);
         }
+
+        // Backup replaced core directories/files for rollback if copy fails halfway
+        var rollbackDir = Path.Combine(backupDir, "_core_rollback");
+        BackupCoreForRollback(zapretDir, rollbackDir);
 
         var serviceBatPath = Path.Combine(zapretDir, "service.bat");
         if (File.Exists(serviceBatPath))
@@ -260,25 +261,38 @@ public static class ZapretUpdaterService
         }
 
         progress?.Report("Копирую новые файлы ядра zapret2...");
-        CopyCoreFiles(payloadRoot, zapretDir);
+        try
+        {
+            CopyCoreFiles(payloadRoot, zapretDir);
+        }
+        catch (Exception copyEx)
+        {
+            progress?.Report("Ошибка копирования — откатываю прежнее ядро...");
+            try { CopyDirectoryMerge(rollbackDir, zapretDir, _ => true); } catch { }
+            return (false, $"Ошибка копирования файлов ядра (выполнен откат): {copyEx.Message}");
+        }
 
         progress?.Report("Восстанавливаю пользовательские списки и настройки...");
         foreach (var kv in preservedSnapshots)
         {
             var dst = Path.Combine(zapretDir, kv.Key);
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-            await File.WriteAllBytesAsync(dst, kv.Value, ct);
+            FileIo.WriteAllBytesAtomic(dst, kv.Value);
         }
 
-        if (wasRunning && !string.IsNullOrWhiteSpace(prevStrategy) && prevStrategy != "—")
+        if (statusBefore.ServiceInstalled || wasRunning)
         {
-            var bat = Path.Combine(zapretDir, prevStrategy + ".bat");
-            if (!File.Exists(bat))
+            var bat = (!string.IsNullOrWhiteSpace(prevStrategy) && prevStrategy != "—")
+                ? Path.Combine(zapretDir, prevStrategy + ".bat")
+                : "";
+            if (string.IsNullOrEmpty(bat) || !File.Exists(bat))
                 bat = ZapretServiceManager.ListStrategies(zapretDir).FirstOrDefault()?.FullPath ?? "";
             if (File.Exists(bat))
             {
-                progress?.Report($"Перезапускаю службу со стратегией {Path.GetFileNameWithoutExtension(bat)}...");
+                progress?.Report($"Переустанавливаю службу со стратегией {Path.GetFileNameWithoutExtension(bat)}...");
                 await ZapretServiceManager.InstallOrReinstallServiceAsync(zapretDir, bat);
+                if (!wasRunning)
+                    await ZapretServiceManager.StopServiceAsync();
             }
         }
 
@@ -292,7 +306,7 @@ public static class ZapretUpdaterService
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reqCts.CancelAfter(TimeSpan.FromSeconds(25));
-            var remoteRaw = await SharedClient.GetStringAsync(IpsetServiceUrl, reqCts.Token);
+            var remoteRaw = await NetworkHelpers.GetStringHttpsOnlyAsync(SharedClient, IpsetServiceUrl, reqCts.Token);
 
             var merged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ordered = new List<string>();
@@ -343,7 +357,7 @@ public static class ZapretUpdaterService
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            await File.WriteAllTextAsync(targetPath, string.Join("\r\n", ordered) + "\r\n", Utf8NoBom, ct);
+            FileIo.WriteAllTextAtomic(targetPath, string.Join("\r\n", ordered) + "\r\n", Utf8NoBom);
 
             var where = currentMode == "loaded" ? "ipset-all.txt" : "ipset-all.txt.backup (текущий режим не изменён)";
             return (true, $"Обновлён {where}: {ordered.Count} уникальных CIDR (из GitHub: {remoteValid}, сохранено своих: {preserved}, добавлено игровых/блок.: {extraAdded}). Перезапустите службу для применения.");
@@ -384,6 +398,20 @@ public static class ZapretUpdaterService
         }
     }
 
+    private static void BackupCoreForRollback(string zapretDir, string rollbackDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(rollbackDir);
+            foreach (var bat in Directory.GetFiles(zapretDir, "*.bat"))
+                File.Copy(bat, Path.Combine(rollbackDir, Path.GetFileName(bat)), true);
+            CopyDirectoryMerge(Path.Combine(zapretDir, "lua"), Path.Combine(rollbackDir, "lua"), _ => true);
+            CopyDirectoryMerge(Path.Combine(zapretDir, "bin"), Path.Combine(rollbackDir, "bin"),
+                name => !name.StartsWith("ACTIVE_", StringComparison.OrdinalIgnoreCase));
+        }
+        catch { }
+    }
+
     private static void CopyDirectoryMerge(string srcDir, string dstDir, Func<string, bool> includeFile)
     {
         if (!Directory.Exists(srcDir)) return;
@@ -393,6 +421,10 @@ public static class ZapretUpdaterService
             var name = Path.GetFileName(file);
             if (includeFile(name))
                 File.Copy(file, Path.Combine(dstDir, name), true);
+        }
+        foreach (var sub in Directory.GetDirectories(srcDir))
+        {
+            CopyDirectoryMerge(sub, Path.Combine(dstDir, Path.GetFileName(sub)), includeFile);
         }
     }
 
@@ -412,10 +444,25 @@ public static class ZapretUpdaterService
     {
         if (string.IsNullOrWhiteSpace(remoteVer) || remoteVer == "unknown") return false;
         if (string.IsNullOrWhiteSpace(localVer) || localVer == "unknown") return true;
-        if (Version.TryParse(localVer.TrimStart('v', 'V'), out var lv) &&
-            Version.TryParse(remoteVer.TrimStart('v', 'V'), out var rv))
+
+        static (Version Ver, string Pre) SplitSemVer(string s)
         {
-            return rv > lv;
+            var clean = s.Trim().TrimStart('v', 'V');
+            var dash = clean.IndexOf('-');
+            var core = dash >= 0 ? clean[..dash] : clean;
+            var pre = dash >= 0 ? clean[(dash + 1)..] : "";
+            return Version.TryParse(core, out var v) ? (v, pre) : (new Version(0, 0), clean);
+        }
+
+        var (lv, lPre) = SplitSemVer(localVer);
+        var (rv, rPre) = SplitSemVer(remoteVer);
+        if (lv.Major > 0 || lv.Minor > 0 || rv.Major > 0 || rv.Minor > 0)
+        {
+            if (rv != lv) return rv > lv;
+            // Same core version: stable (empty pre) is newer than prerelease
+            if (string.IsNullOrEmpty(rPre) && !string.IsNullOrEmpty(lPre)) return true;
+            if (!string.IsNullOrEmpty(rPre) && string.IsNullOrEmpty(lPre)) return false;
+            return string.Compare(rPre, lPre, StringComparison.OrdinalIgnoreCase) > 0;
         }
         return !string.Equals(localVer.Trim(), remoteVer.Trim(), StringComparison.OrdinalIgnoreCase);
     }
@@ -424,37 +471,10 @@ public static class ZapretUpdaterService
 
     private static HttpClient CreateSharedClient()
     {
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = true, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.5 (+https://github.com/Flowseal/zapret-discord-youtube)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"{NetworkHelpers.DefaultUserAgent} (+https://github.com/Flowseal/zapret-discord-youtube)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
-    }
-
-    private static string ComputeSha256(string path)
-    {
-        using var sha = SHA256.Create();
-        using var fs = File.OpenRead(path);
-        return Convert.ToHexString(sha.ComputeHash(fs));
-    }
-
-    private static void ExtractZipSafely(string zipPath, string destinationDir)
-    {
-        var fullDest = Path.GetFullPath(destinationDir);
-        if (!fullDest.EndsWith(Path.DirectorySeparatorChar))
-            fullDest += Path.DirectorySeparatorChar;
-        Directory.CreateDirectory(fullDest);
-
-        using var archive = ZipFile.OpenRead(zipPath);
-        foreach (var entry in archive.Entries)
-        {
-            if (string.IsNullOrEmpty(entry.Name))
-                continue; // directory entry
-            var targetPath = Path.GetFullPath(Path.Combine(fullDest, entry.FullName));
-            if (!targetPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Обнаружен небезопасный путь в архиве (Zip-Slip): {entry.FullName}");
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            entry.ExtractToFile(targetPath, overwrite: true);
-        }
     }
 }

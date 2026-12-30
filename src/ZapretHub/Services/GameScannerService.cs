@@ -77,7 +77,7 @@ public static partial class GameScannerService
 
     static GameScannerService()
     {
-        ProbeClient.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 ZapretHub/2.1");
+        ProbeClient.DefaultRequestHeaders.UserAgent.ParseAdd($"Mozilla/5.0 {NetworkHelpers.DefaultUserAgent}");
     }
 
     public static readonly GameSignature[] Signatures =
@@ -154,7 +154,7 @@ public static partial class GameScannerService
             SteamAppIds = new[] { "1085660" },
             AntiCheat = "BattlEye",
             PortsInfo = "TCP 443, 7506; UDP 3074, 1024-65535 (signon2 через Xbox-DNS DoH, CDN/Azure/Bungie в exclude)",
-            Domains = new[] { "bungie.net", "bungie.org", "marathonthegame.com" },
+            Domains = new[] { "bungie.net", "bungie.org" },
             ExcludeDomains = new[] { "deadorbit.net", "gravityshavings.net", "digicert.com" },
             ExcludeCidrs = new[] { "2.17.251.0/24", "23.216.134.0/24", "96.16.49.0/24", "150.171.109.0/24", "205.234.118.0/24" },
             ProbeUrls = new[] { "https://www.bungie.net/7/en/", "http://cdn.deadorbit.net/" },
@@ -379,7 +379,7 @@ public static partial class GameScannerService
         // 2. Epic Games Store manifests
         try
         {
-            var epicDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+            var epicDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data\Manifests");
             if (Directory.Exists(epicDir))
             {
                 foreach (var item in Directory.GetFiles(epicDir, "*.item"))
@@ -396,7 +396,8 @@ public static partial class GameScannerService
         // 3. Riot Games
         try
         {
-            if (File.Exists(@"C:\ProgramData\Riot Games\RiotClientInstalls.json"))
+            var riotInstalls = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Riot Games\RiotClientInstalls.json");
+            if (File.Exists(riotInstalls))
                 AddGame("Riot", "Riot Games Client");
         }
         catch { }
@@ -442,7 +443,8 @@ public static partial class GameScannerService
         var games = DiscoverInstalledGames();
         var st = ZapretServiceManager.GetStatus(zapretDir);
         var zapretOn = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || st.Winws2Pid.HasValue;
-        var gfOk = st.GameFilterMode.Equals("udp", StringComparison.OrdinalIgnoreCase);
+        var gfOk = st.GameFilterMode.Equals("udp", StringComparison.OrdinalIgnoreCase) ||
+                   st.GameFilterMode.Equals("all", StringComparison.OrdinalIgnoreCase);
         var ipsetOk = st.IpsetMode is "none" or "loaded" or "any";
         var overlaps = ListsService.FindHostlistOverlaps(zapretDir).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var excludedDomains = ListsService.GetExcludedDomains(zapretDir);
@@ -503,7 +505,7 @@ public static partial class GameScannerService
             g.Diagnosis = hasGlobalGap
                 ? "Глобальный обход zapret2 / GameFilter / IPSet выключен."
                 : "Нет спец-сигнатуры; защищена общими игровыми портами 1024–65535.";
-            g.FixPlan = hasGlobalGap ? "Включить zapret2 + GameFilter=all + IPSet=loaded." : "Действия не требуются.";
+            g.FixPlan = hasGlobalGap ? "Включить zapret2 + GameFilter=udp + IPSet=none." : "Действия не требуются.";
             return;
         }
 
@@ -537,7 +539,11 @@ public static partial class GameScannerService
         var domainOverlap = sig.Domains.Any(d => overlaps.Contains(d));
 
         // SmartDNS routing check (Marathon / Destiny 2 tapir, Back 4 Blood WB Games / Hydra HTTP 451)
-        if (sig.RequiresSmartDns && ((dnsReport != null && dnsReport.NeedsXboxDohFix) || geo451 > 0))
+        var isBungie = sig.Id is "marathon" or "destiny2";
+        var dnsNeedsAttention = dnsReport != null && (
+            (isBungie && dnsReport.NeedsXboxDohFix) ||
+            (!isBungie && (dnsReport.NrptOverrideActive || (dnsReport.PlainDnsHijacked && !dnsReport.IsXboxDohConfigured && !dnsReport.MarathonSignonViaSmartDns))));
+        if (sig.RequiresSmartDns && (dnsNeedsAttention || geo451 > 0))
         {
             g.StatusCode = "NEEDS_DNS";
             g.NeedsFix = true;
@@ -557,7 +563,7 @@ public static partial class GameScannerService
                 g.Diagnosis = $"Серверы вернули HTTP 451 (Unavailable For Legal Reasons): {string.Join(", ", g.FailedTargets)}.";
                 g.FixPlan = $"Включить Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}) или использовать не-RU VPN.";
             }
-            else
+            else if (isBungie)
             {
                 g.StatusText = "Нужен Xbox-DNS DoH";
                 g.CoverageText = dnsReport!.PlainDnsHijacked ? "DNS перехвачен" : "DNS прямой";
@@ -568,11 +574,18 @@ public static partial class GameScannerService
                 g.FixPlan = $"Включить шифрованный Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}, {DnsGuardService.XboxDohTemplate})" +
                             (hasGlobalGap ? " + zapret2/GameFilter/IPSet" : "");
             }
+            else
+            {
+                g.StatusText = "Перехват DNS";
+                g.CoverageText = "DNS перехвачен";
+                g.Diagnosis = $"Провайдер перехватывает обычный DNS ({dnsReport!.HijackResolverIp}) — сервисы {g.Name} могут получать геоблок.";
+                g.FixPlan = $"Включить шифрованный Xbox-DNS DoH ({DnsGuardService.XboxDnsPrimary}/{DnsGuardService.XboxDnsSecondary}).";
+            }
             return;
         }
 
         // Check if Marathon / Destiny 2 needs Golden Mode (IPSet=none + GameFilter=udp)
-        if (sig.RequiresSmartDns && (gfMode.Equals("all", StringComparison.OrdinalIgnoreCase) || ipsetMode != "none") && !g.NeedsDns)
+        if (isBungie && (gfMode.Equals("all", StringComparison.OrdinalIgnoreCase) || ipsetMode != "none") && !g.NeedsDns)
         {
             g.StatusCode = "NEEDS_FIX";
             g.StatusText = "Нужен игровой режим";
@@ -653,8 +666,8 @@ public static partial class GameScannerService
         }
 
         var planParts = new List<string>();
-        if (!gfOk) planParts.Add("GameFilter=all");
-        if (!ipsetOk) planParts.Add("IPSet=loaded");
+        if (!gfOk) planParts.Add("GameFilter=udp");
+        if (!ipsetOk) planParts.Add("IPSet=none");
         if (domainOverlap) planParts.Add("убрать конфликт exclude");
         if (!sig.PreferExclude && sig.Domains.Length > 0) planParts.Add($"добавить домены ({string.Join(", ", sig.Domains.Take(3))})");
         if (sig.Cidrs.Length > 0) planParts.Add($"CIDR ({string.Join(", ", sig.Cidrs.Take(2))})");
@@ -662,7 +675,11 @@ public static partial class GameScannerService
         g.FixPlan = string.Join(" + ", planParts);
     }
 
-    public static async Task<(bool Ok, string Message)> FixGamesAsync(string zapretDir, IEnumerable<DetectedGameRow> gamesToFix, IProgress<string>? log = null)
+    public static async Task<(bool Ok, string Message)> FixGamesAsync(
+        string zapretDir,
+        IEnumerable<DetectedGameRow> gamesToFix,
+        IProgress<string>? log = null,
+        CancellationToken ct = default)
     {
         var list = gamesToFix.ToList();
         if (list.Count == 0) return (true, "Нет игр, требующих исправления.");
@@ -744,17 +761,16 @@ public static partial class GameScannerService
                 catch { }
             }
 
-            if (ListsService.GetIpsetStatus(zapretDir).Mode == "loaded")
+            var curIpsetMode = ListsService.GetIpsetStatus(zapretDir).Mode;
+            foreach (var c in sig.Cidrs)
             {
-                foreach (var c in sig.Cidrs)
+                try
                 {
-                    try
-                    {
-                        ListsService.AddCidrToIpset(zapretDir, c);
-                        addedCidrs.Add(c);
-                    }
-                    catch { }
+                    if (curIpsetMode == "loaded") ListsService.AddCidrToIpset(zapretDir, c);
+                    else ListsService.AddCidrToIpsetBackup(zapretDir, c);
+                    addedCidrs.Add(c);
                 }
+                catch { }
             }
         }
 
@@ -768,7 +784,7 @@ public static partial class GameScannerService
         // 4. Enable Xbox-DNS DoH if any selected game requires SmartDNS (Marathon / Destiny 2 tapir, Back 4 Blood HTTP 451)
         if (list.Any(g => g.NeedsDns || g.Signature?.RequiresSmartDns == true))
         {
-            var dnsCheck = await DnsGuardService.CheckDnsHealthAsync();
+            var dnsCheck = await DnsGuardService.CheckDnsHealthAsync(ct);
             if (dnsCheck.NrptOverrideActive && !dnsCheck.MarathonSignonViaSmartDns)
             {
                 changes.Add($"конфликт NRPT ({dnsCheck.NrptOverrideDetail}) — отключите OpenVPN Connect / смените сервер на не-RU");
@@ -783,7 +799,7 @@ public static partial class GameScannerService
                 else
                 {
                     log?.Report("Включаю шифрованный Xbox-DNS DoH для обхода геоблока / tapir...");
-                    var (dnsOk, dnsMsg) = await DnsGuardService.EnableXboxDohAsync();
+                    var (dnsOk, dnsMsg) = await DnsGuardService.EnableXboxDohAsync(ct: ct);
                     changes.Add(dnsOk ? "Xbox-DNS DoH включён" : $"ошибка DoH: {dnsMsg}");
                 }
             }
@@ -800,8 +816,8 @@ public static partial class GameScannerService
             if (File.Exists(bat))
             {
                 log?.Report($"Применяю настройки и перезапускаю zapret2 ({Path.GetFileNameWithoutExtension(bat)})...");
-                var (ok, _) = await ZapretServiceManager.InstallOrReinstallServiceAsync(zapretDir, bat);
-                if (!ok) return (false, "Настройки обновлены, но не удалось запустить службу zapret2.");
+                var (ok, errLog) = await ZapretServiceManager.InstallOrReinstallServiceAsync(zapretDir, bat);
+                if (!ok) return (false, $"Настройки обновлены, но не удалось запустить службу zapret2: {NetworkHelpers.Truncate(errLog, 200)}");
                 changes.Add($"служба запущена ({Path.GetFileNameWithoutExtension(bat)})");
             }
         }

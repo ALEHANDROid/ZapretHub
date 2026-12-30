@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -11,7 +9,7 @@ namespace ZapretHub.Services;
 
 public sealed class AppUpdateCheckResult
 {
-    public string LocalVersion { get; set; } = "1.0.0";
+    public string LocalVersion { get; set; } = AppUpdaterService.GetCurrentVersion();
     public string LatestVersion { get; set; } = "";
     public bool HasUpdate { get; set; }
     public string ReleaseUrl { get; set; } = "";
@@ -26,11 +24,12 @@ public static class AppUpdaterService
 {
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/ALEHANDROid/ZapretHub/releases/latest";
     public const string ExpectedAssetName = "ZapretHub-Portable.zip";
+    private const long MaxUpdateZipBytes = 350L * 1024 * 1024;
 
     public static string GetCurrentVersion()
     {
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        if (ver == null) return "1.6.0";
+        if (ver == null) return "1.6.2";
         return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
     }
 
@@ -41,7 +40,7 @@ public static class AppUpdaterService
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reqCts.CancelAfter(TimeSpan.FromSeconds(12));
-            var json = await SharedClient.GetStringAsync(LatestReleaseApiUrl, reqCts.Token);
+            var json = await NetworkHelpers.GetStringHttpsOnlyAsync(SharedClient, LatestReleaseApiUrl, reqCts.Token);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
@@ -61,6 +60,7 @@ public static class AppUpdaterService
 
                     result.ZipName = name;
                     result.ZipUrl = asset.TryGetProperty("browser_download_url", out var dEl) ? (dEl.GetString() ?? "") : "";
+                    result.ZipSha256 = "";
                     if (asset.TryGetProperty("digest", out var digEl))
                     {
                         var dig = digEl.GetString() ?? "";
@@ -108,13 +108,11 @@ public static class AppUpdaterService
             using (var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 dlCts.CancelAfter(TimeSpan.FromMinutes(3));
-                await using var resp = await SharedClient.GetStreamAsync(zipUri, dlCts.Token);
-                await using var fs = File.Create(tempZip);
-                await resp.CopyToAsync(fs, dlCts.Token);
+                await NetworkHelpers.DownloadHttpsOnlyFileAsync(SharedClient, info.ZipUrl, tempZip, MaxUpdateZipBytes, dlCts.Token);
             }
 
             progress?.Report("Проверяю SHA-256...");
-            var actualHash = ComputeSha256(tempZip);
+            var actualHash = SafeZip.ComputeSha256(tempZip);
             if (!actualHash.Equals(info.ZipSha256, StringComparison.OrdinalIgnoreCase))
             {
                 TryDeleteFile(tempZip);
@@ -122,7 +120,7 @@ public static class AppUpdaterService
             }
 
             progress?.Report("Распаковываю и проверяю структуру...");
-            ExtractZipSafely(tempZip, tempExtract);
+            SafeZip.ExtractSafely(tempZip, tempExtract);
             TryDeleteFile(tempZip);
 
             var payloadRoot = FindAppRoot(tempExtract);
@@ -136,9 +134,9 @@ public static class AppUpdaterService
             var targetExe = Path.Combine(targetDir, "ZapretHub.exe");
             var pid = Environment.ProcessId;
 
-            var script = BuildApplyScript(pid, payloadRoot, targetDir, targetExe, tempExtract, scriptPath);
+            var script = BuildApplyScript(pid, payloadRoot, targetDir, targetExe, tempExtract, scriptPath, info.LatestVersion);
             // UTF-8 with BOM so Windows PowerShell 5.1 handles non-ASCII paths cleanly
-            File.WriteAllText(scriptPath, script, new UTF8Encoding(true));
+            FileIo.WriteAllTextAtomic(scriptPath, script, new UTF8Encoding(true));
 
             progress?.Report("Применяю обновление и перезапускаю ZapretHub...");
             var psi = new ProcessStartInfo("powershell.exe",
@@ -148,7 +146,7 @@ public static class AppUpdaterService
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
-            Process.Start(psi);
+            using var p = Process.Start(psi);
             return (true, $"Обновление до v{info.LatestVersion} проверено (SHA-256 OK). Перезапускаю ZapretHub...");
         }
         catch (Exception ex)
@@ -166,7 +164,8 @@ public static class AppUpdaterService
         string targetDir,
         string targetExe,
         string tempExtract,
-        string scriptPath)
+        string scriptPath,
+        string newVersion)
     {
         static string Esc(string s) => s.Replace("'", "''");
         var pRoot = Esc(payloadRoot);
@@ -174,8 +173,23 @@ public static class AppUpdaterService
         var tExe = Esc(targetExe);
         var tmp = Esc(tempExtract);
         var self = Esc(scriptPath);
+        var ver = Esc(newVersion);
 
         return $@"$ErrorActionPreference = 'SilentlyContinue'
+$errors = New-Object System.Collections.Generic.List[string]
+function Copy-Retry([string]$from, [string]$to) {{
+    for ($a = 0; $a -lt 8; $a++) {{
+        try {{
+            Copy-Item -Path $from -Destination $to -Force -ErrorAction Stop
+            return $true
+        }} catch {{
+            if ($a -eq 7) {{ $errors.Add(""$to : $($_.Exception.Message)"") }}
+            Start-Sleep -Milliseconds 500
+        }}
+    }}
+    return $false
+}}
+
 $pidToWait = {pid}
 for ($i = 0; $i -lt 40; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
@@ -188,42 +202,33 @@ $dst = '{tDir}'
 
 # 1. Replace main exe & README
 $newExe = Join-Path $src 'ZapretHub.exe'
-if (Test-Path $newExe) {{
-    for ($a = 0; $a -lt 8; $a++) {{
-        try {{
-            Copy-Item -Path $newExe -Destination (Join-Path $dst 'ZapretHub.exe') -Force -ErrorAction Stop
-            break
-        }} catch {{
-            Start-Sleep -Milliseconds 500
+if (Test-Path $newExe) {{ [void](Copy-Retry $newExe (Join-Path $dst 'ZapretHub.exe')) }}
+$newReadme = Join-Path $src 'README.txt'
+if (Test-Path $newReadme) {{ [void](Copy-Retry $newReadme (Join-Path $dst 'README.txt')) }}
+
+# 2. Update companion extension & tor folders
+foreach ($sub in @('extensions','tor')) {{
+    $srcSub = Join-Path $src $sub
+    if (Test-Path $srcSub) {{
+        $dstSub = Join-Path $dst $sub
+        New-Item -ItemType Directory -Force -Path $dstSub | Out-Null
+        Get-ChildItem -Path $srcSub -File -Recurse | ForEach-Object {{
+            $rel = $_.FullName.Substring($srcSub.Length).TrimStart('\')
+            $target = Join-Path $dstSub $rel
+            $parent = Split-Path -Parent $target
+            if (-not (Test-Path $parent)) {{ New-Item -ItemType Directory -Force -Path $parent | Out-Null }}
+            [void](Copy-Retry $_.FullName $target)
         }}
     }}
 }}
-$newReadme = Join-Path $src 'README.txt'
-if (Test-Path $newReadme) {{ Copy-Item -Path $newReadme -Destination (Join-Path $dst 'README.txt') -Force }}
 
-# 2. Update companion extension folder
-$srcExt = Join-Path $src 'extensions'
-if (Test-Path $srcExt) {{
-    $dstExt = Join-Path $dst 'extensions'
-    New-Item -ItemType Directory -Force -Path $dstExt | Out-Null
-    Copy-Item -Path (Join-Path $srcExt '*') -Destination $dstExt -Recurse -Force
-}}
-
-# 2b. Update embedded core binaries (usque / psiphon / etc., never touching data\)
+# 2b. Update embedded core binaries (usque / wintun / psiphon, never touching data\)
 $srcCore = Join-Path $src 'core'
 if (Test-Path $srcCore) {{
     $dstCore = Join-Path $dst 'core'
     New-Item -ItemType Directory -Force -Path $dstCore | Out-Null
     Get-ChildItem -Path $srcCore -File | ForEach-Object {{
-        $target = Join-Path $dstCore $_.Name
-        for ($a = 0; $a -lt 8; $a++) {{
-            try {{
-                Copy-Item -Path $_.FullName -Destination $target -Force -ErrorAction Stop
-                break
-            }} catch {{
-                Start-Sleep -Milliseconds 500
-            }}
-        }}
+        [void](Copy-Retry $_.FullName (Join-Path $dstCore $_.Name))
     }}
 }}
 
@@ -232,38 +237,67 @@ $srcZap = Join-Path $src 'zapret'
 $dstZap = Join-Path $dst 'zapret'
 if ((Test-Path $srcZap) -and (Test-Path $dstZap)) {{
     Get-ChildItem -Path $srcZap -Filter '*.bat' -File | ForEach-Object {{
-        Copy-Item -Path $_.FullName -Destination (Join-Path $dstZap $_.Name) -Force
+        [void](Copy-Retry $_.FullName (Join-Path $dstZap $_.Name))
+    }}
+    $srcBin = Join-Path $srcZap 'bin'
+    $dstBin = Join-Path $dstZap 'bin'
+    if (Test-Path $srcBin) {{
+        New-Item -ItemType Directory -Force -Path $dstBin | Out-Null
+        Get-ChildItem -Path $srcBin -File | Where-Object {{ $_.Name -notlike 'ACTIVE_*' }} | ForEach-Object {{
+            [void](Copy-Retry $_.FullName (Join-Path $dstBin $_.Name))
+        }}
     }}
     $srcLua = Join-Path $srcZap 'lua'
     if (Test-Path $srcLua) {{
         $dstLua = Join-Path $dstZap 'lua'
         New-Item -ItemType Directory -Force -Path $dstLua | Out-Null
-        Copy-Item -Path (Join-Path $srcLua '*') -Destination $dstLua -Recurse -Force
+        Get-ChildItem -Path $srcLua -File -Recurse | ForEach-Object {{
+            $rel = $_.FullName.Substring($srcLua.Length).TrimStart('\')
+            $target = Join-Path $dstLua $rel
+            $parent = Split-Path -Parent $target
+            if (-not (Test-Path $parent)) {{ New-Item -ItemType Directory -Force -Path $parent | Out-Null }}
+            [void](Copy-Retry $_.FullName $target)
+        }}
     }}
     $srcLists = Join-Path $srcZap 'lists'
     $dstLists = Join-Path $dstZap 'lists'
     if (Test-Path $srcLists) {{
         New-Item -ItemType Directory -Force -Path $dstLists | Out-Null
-        foreach ($ln in @('list-general.txt','list-exclude.txt','list-google.txt','ipset-exclude.txt')) {{
+        foreach ($ln in @('list-general.txt','list-exclude.txt','list-google.txt','ipset-exclude.txt','ipset-game-eu.txt')) {{
             $lf = Join-Path $srcLists $ln
-            if (Test-Path $lf) {{ Copy-Item -Path $lf -Destination (Join-Path $dstLists $ln) -Force }}
+            if (Test-Path $lf) {{ [void](Copy-Retry $lf (Join-Path $dstLists $ln)) }}
         }}
     }}
     $srcTest = Join-Path $srcZap 'utils\test zapret.ps1'
     if (Test-Path $srcTest) {{
         $dstUtils = Join-Path $dstZap 'utils'
         New-Item -ItemType Directory -Force -Path $dstUtils | Out-Null
-        Copy-Item -Path $srcTest -Destination (Join-Path $dstUtils 'test zapret.ps1') -Force
+        [void](Copy-Retry $srcTest (Join-Path $dstUtils 'test zapret.ps1'))
     }}
 }}
 
-# 4. Relaunch updated ZapretHub
+# 4. Update .installed marker & Add/Remove Programs DisplayVersion when installed
+$marker = Join-Path $dst '.installed'
+if (Test-Path $marker) {{
+    Set-Content -Path $marker -Value ""installed={ver}"" -Encoding UTF8 -ErrorAction SilentlyContinue
+    $uninstKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZapretHub'
+    if (Test-Path $uninstKey) {{
+        Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{ver}' -ErrorAction SilentlyContinue
+    }}
+}}
+
+if ($errors.Count -gt 0) {{
+    $logPath = Join-Path $env:TEMP 'ZapretHub_update_error.log'
+    $errors | Set-Content -Path $logPath -Encoding UTF8 -ErrorAction SilentlyContinue
+}}
+
+# 5. Relaunch updated ZapretHub
 $exe = '{tExe}'
 if (Test-Path $exe) {{
     Start-Process -FilePath $exe -WorkingDirectory $dst
 }}
 
-# 5. Cleanup temp files
+# 6. Cleanup temp files
 Start-Sleep -Seconds 1
 Remove-Item -Path '{tmp}' -Recurse -Force
 Remove-Item -Path '{self}' -Force
@@ -282,42 +316,15 @@ Remove-Item -Path '{self}' -Force
         return null;
     }
 
-    private static void ExtractZipSafely(string zipPath, string destinationDir)
-    {
-        var fullDest = Path.GetFullPath(destinationDir);
-        if (!fullDest.EndsWith(Path.DirectorySeparatorChar))
-            fullDest += Path.DirectorySeparatorChar;
-        Directory.CreateDirectory(fullDest);
-
-        using var archive = ZipFile.OpenRead(zipPath);
-        foreach (var entry in archive.Entries)
-        {
-            if (string.IsNullOrEmpty(entry.Name))
-                continue;
-            var targetPath = Path.GetFullPath(Path.Combine(fullDest, entry.FullName));
-            if (!targetPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Небезопасный путь в архиве (Zip-Slip): {entry.FullName}");
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            entry.ExtractToFile(targetPath, overwrite: true);
-        }
-    }
-
     private static readonly HttpClient SharedClient = CreateSharedClient();
 
     private static HttpClient CreateSharedClient()
     {
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = true, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd($"ZapretHub/{GetCurrentVersion()} (+https://github.com/ALEHANDROid/ZapretHub)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"{NetworkHelpers.DefaultUserAgent} (+https://github.com/ALEHANDROid/ZapretHub)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
-    }
-
-    private static string ComputeSha256(string path)
-    {
-        using var sha = SHA256.Create();
-        using var fs = File.OpenRead(path);
-        return Convert.ToHexString(sha.ComputeHash(fs));
     }
 
     private static void TryDeleteFile(string path)

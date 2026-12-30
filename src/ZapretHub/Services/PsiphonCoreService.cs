@@ -7,88 +7,91 @@ using System.Text.Json.Nodes;
 namespace ZapretHub.Services;
 
 /// <summary>
-/// Headless runner for Psiphon-Labs psiphon-tunnel-core (ConsoleClient, GPL-3.0)
-/// when the user places the binary in core\ and a valid config in data\psiphon.config.
-/// Zero GUI, zero window, zero taskbar button, zero tray icon.
-/// Server lists auto-update and persist inside data\psiphon-state\.
+/// Optional BYOC headless runner for official Psiphon-Labs/psiphon-tunnel-core.
+/// Activates automatically when core\psiphon-tunnel-core.exe (or -i686.exe) AND
+/// user-supplied data\psiphon.config are present. Zero GUI window, zero browser popup.
 /// </summary>
 public static class PsiphonCoreService
 {
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
     private static readonly object Sync = new();
     private static Process? _proc;
-    private static TaskCompletionSource<bool>? _tunnelReadyTcs;
+    private static string _lastNotice = "";
+
+    public static string FindCoreExe()
+    {
+        if (File.Exists(ConfigService.EmbeddedPsiphonCorePath)) return ConfigService.EmbeddedPsiphonCorePath;
+        if (File.Exists(ConfigService.EmbeddedPsiphonCoreI686Path)) return ConfigService.EmbeddedPsiphonCoreI686Path;
+        return "";
+    }
 
     public static string ConfigPath => Path.Combine(ConfigService.AppDataDir, "psiphon.config");
     public static string RuntimeConfigPath => Path.Combine(ConfigService.AppDataDir, "psiphon-runtime.config");
     public static string StateDir => Path.Combine(ConfigService.AppDataDir, "psiphon-state");
-    public static string SeedServerListPath => Path.Combine(ConfigService.AppDataDir, "server_list.dat");
+
+    public static bool IsConfigured => !string.IsNullOrEmpty(FindCoreExe()) && File.Exists(ConfigPath);
 
     public static bool IsRunning
     {
         get
         {
-            lock (Sync) return _proc is { HasExited: false };
+            lock (Sync)
+            {
+                try { return _proc is { HasExited: false }; }
+                catch { return false; }
+            }
         }
     }
 
-    public static string FindCoreExe()
-    {
-        if (File.Exists(ConfigService.EmbeddedPsiphonCorePath))
-            return ConfigService.EmbeddedPsiphonCorePath;
-        if (File.Exists(ConfigService.EmbeddedPsiphonCoreI686Path))
-            return ConfigService.EmbeddedPsiphonCoreI686Path;
-        return "";
-    }
-
-    public static bool IsConfigured
-    {
-        get
-        {
-            var exe = FindCoreExe();
-            if (string.IsNullOrEmpty(exe)) return false;
-            try { return File.Exists(ConfigPath) && new FileInfo(ConfigPath).Length > 20; }
-            catch { return false; }
-        }
-    }
+    public static string LastNotice { get { lock (Sync) return _lastNotice; } }
 
     public static async Task<(bool Ok, string Message)> StartAsync(
         int httpPort,
         int socksPort,
-        string upstreamProxyUrl,
+        string? upstreamProxyUrl = null,
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        var exe = FindCoreExe();
-        if (string.IsNullOrEmpty(exe))
-            return (false, "psiphon-tunnel-core не найден в core\\.");
-        if (!File.Exists(ConfigPath))
-            return (false, "data\\psiphon.config не найден.");
-
-        Stop();
-
+        await LifecycleGate.WaitAsync(ct);
         try
         {
+            var exe = FindCoreExe();
+            if (string.IsNullOrEmpty(exe))
+                return (false, "psiphon-tunnel-core.exe не найден в core\\.");
+            if (!File.Exists(ConfigPath))
+                return (false, "data\\psiphon.config не найден (нужен официальный конфиг от Psiphon).");
+
+            StopCoreSync();
             Directory.CreateDirectory(StateDir);
-            var baseJson = await File.ReadAllTextAsync(ConfigPath, Encoding.UTF8, ct);
-            var root = JsonNode.Parse(baseJson)?.AsObject()
-                ?? throw new InvalidDataException("data\\psiphon.config не является корректным JSON-объектом.");
+
+            JsonObject root;
+            try
+            {
+                var baseJson = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                var parsed = JsonNode.Parse(baseJson);
+                root = parsed as JsonObject ?? throw new InvalidDataException("Корневой элемент должен быть JSON-объектом.");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Некорректный data\\psiphon.config: {ex.Message}");
+            }
 
             root["LocalHttpProxyPort"] = httpPort;
             root["LocalSocksProxyPort"] = socksPort;
             root["DataRootDirectory"] = StateDir;
-            root["EmitDiagnosticNotices"] = true;
+            root["EstablishTunnelTimeoutSeconds"] = 45;
+            root["DisableLocalHTTPProxy"] = false;
+            root["DisableLocalSocksProxy"] = false;
             if (!string.IsNullOrWhiteSpace(upstreamProxyUrl))
                 root["UpstreamProxyURL"] = upstreamProxyUrl;
             else
                 root.Remove("UpstreamProxyURL");
 
-            await File.WriteAllTextAsync(RuntimeConfigPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = false }), Utf8NoBom, ct);
+            FileIo.WriteAllTextAtomic(RuntimeConfigPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = false }), new UTF8Encoding(false));
 
-            var readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var psi = new ProcessStartInfo(exe)
             {
-                WorkingDirectory = Path.GetDirectoryName(exe)!,
+                WorkingDirectory = StateDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -96,97 +99,116 @@ public static class PsiphonCoreService
             };
             psi.ArgumentList.Add("-config");
             psi.ArgumentList.Add(RuntimeConfigPath);
-            if (File.Exists(SeedServerListPath))
-            {
-                psi.ArgumentList.Add("-serverList");
-                psi.ArgumentList.Add(SeedServerListPath);
-            }
 
-            progress?.Report("Запуск headless psiphon-tunnel-core...");
+            var tcsReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (Sync) _lastNotice = "";
+
             var proc = Process.Start(psi);
             if (proc == null)
-                return (false, "Не удалось запустить psiphon-tunnel-core.");
+                return (false, "Не удалось запустить psiphon-tunnel-core.exe.");
 
-            void HandleNotice(string? line)
+            void HandleLine(string? line)
             {
-                if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) return;
+                if (string.IsNullOrWhiteSpace(line)) return;
+                lock (Sync) _lastNotice = NetworkHelpers.Truncate(line.Trim(), 160);
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
-                    if (!doc.RootElement.TryGetProperty("noticeType", out var nt)) return;
-                    if (nt.GetString() == "Tunnels" &&
-                        doc.RootElement.TryGetProperty("data", out var data) &&
-                        data.TryGetProperty("count", out var cnt) &&
-                        cnt.GetInt32() >= 1)
+                    if (doc.RootElement.TryGetProperty("noticeType", out var ntEl))
                     {
-                        readyTcs.TrySetResult(true);
+                        var nt = ntEl.GetString() ?? "";
+                        if (nt.Equals("Tunnels", StringComparison.OrdinalIgnoreCase) &&
+                            doc.RootElement.TryGetProperty("data", out var data) &&
+                            data.TryGetProperty("count", out var cnt) && cnt.GetInt32() > 0)
+                        {
+                            tcsReady.TrySetResult(true);
+                        }
+                        else if (nt.Equals("EstablishTunnelTimeout", StringComparison.OrdinalIgnoreCase))
+                        {
+                            tcsReady.TrySetResult(false);
+                        }
                     }
                 }
                 catch { }
             }
 
-            proc.OutputDataReceived += (_, e) => HandleNotice(e.Data);
-            proc.ErrorDataReceived += (_, e) => HandleNotice(e.Data);
+            proc.OutputDataReceived += (_, e) => HandleLine(e.Data);
+            proc.ErrorDataReceived += (_, e) => HandleLine(e.Data);
+            proc.Exited += (_, _) =>
+            {
+                bool owned;
+                lock (Sync)
+                {
+                    owned = ReferenceEquals(_proc, proc);
+                    if (owned) _proc = null;
+                }
+                tcsReady.TrySetResult(false);
+                try { proc.Dispose(); } catch { }
+            };
             proc.EnableRaisingEvents = true;
-            proc.Exited += (_, _) => readyTcs.TrySetResult(false);
+            if (proc.HasExited)
+            {
+                try { proc.Dispose(); } catch { }
+                return (false, "psiphon-tunnel-core завершился сразу после запуска.");
+            }
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
 
-            lock (Sync)
-            {
-                _proc = proc;
-                _tunnelReadyTcs = readyTcs;
-            }
+            lock (Sync) _proc = proc;
+            progress?.Report("Запуск headless psiphon-tunnel-core...");
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(40));
-            using var reg = timeoutCts.Token.Register(() => readyTcs.TrySetCanceled(timeoutCts.Token));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+            using var reg = timeoutCts.Token.Register(() => tcsReady.TrySetResult(false));
 
-            var connected = await readyTcs.Task;
+            var connected = await tcsReady.Task;
             if (!connected)
             {
-                Stop();
-                return (false, "psiphon-tunnel-core завершился до установки туннеля.");
+                var detail = LastNotice;
+                StopCoreSync();
+                return (false, string.IsNullOrEmpty(detail)
+                    ? "psiphon-tunnel-core не установил туннель за 45 с."
+                    : $"psiphon-tunnel-core: {detail}");
             }
-            return (true, $"Headless psiphon-tunnel-core активен (HTTP :{httpPort}, SOCKS5 :{socksPort})");
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            Stop();
-            return (false, "Таймаут подключения psiphon-tunnel-core (40 с).");
+
+            return (true, "psiphon-tunnel-core подключён (headless)");
         }
         catch (OperationCanceledException)
         {
-            Stop();
+            StopCoreSync();
             return (false, "Отменено.");
         }
         catch (Exception ex)
         {
-            Stop();
+            StopCoreSync();
             return (false, $"Ошибка psiphon-tunnel-core: {ex.Message}");
+        }
+        finally
+        {
+            LifecycleGate.Release();
         }
     }
 
     public static void Stop()
+    {
+        if (!LifecycleGate.Wait(TimeSpan.FromSeconds(3)))
+        {
+            StopCoreSync();
+            return;
+        }
+        try { StopCoreSync(); }
+        finally { LifecycleGate.Release(); }
+    }
+
+    private static void StopCoreSync()
     {
         Process? procToKill;
         lock (Sync)
         {
             procToKill = _proc;
             _proc = null;
-            _tunnelReadyTcs?.TrySetResult(false);
-            _tunnelReadyTcs = null;
         }
-        if (procToKill == null) return;
-        try
-        {
-            if (!procToKill.HasExited)
-            {
-                procToKill.Kill(entireProcessTree: true);
-                procToKill.WaitForExit(2000);
-            }
-        }
-        catch { }
-        finally { procToKill.Dispose(); }
+        FileIo.KillAndDispose(ref procToKill, 2000);
+        try { if (File.Exists(RuntimeConfigPath)) File.Delete(RuntimeConfigPath); } catch { }
     }
 }

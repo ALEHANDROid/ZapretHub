@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Security;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -13,6 +15,7 @@ public static class InstallService
     public const string UninstallRegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZapretHub";
     public const string RunRegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     public const string RunValueName = "ZapretHub";
+    public const string AutostartTaskName = "ZapretHub";
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -42,29 +45,140 @@ public static class InstallService
 
     public static bool IsAlreadyInstalledOnPc => File.Exists(InstalledExePath);
 
-    public static bool IsAutostartEnabled()
+    private static readonly string[] PreservedUserFiles =
+    {
+        "list-general-user.txt",
+        "list-exclude-user.txt",
+        "ipset-exclude-user.txt",
+        "ipset-all.txt",
+        "ipset-all.txt.backup",
+        "targets.txt"
+    };
+
+    public static bool IsAutostartEnabled() =>
+        IsAutostartEnabledAsync().GetAwaiter().GetResult();
+
+    public static async Task<bool> IsAutostartEnabledAsync()
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunRegKeyPath, writable: false);
-            var val = key?.GetValue(RunValueName) as string;
-            return !string.IsNullOrWhiteSpace(val);
+            var res = await ProcessRunner.RunAsync(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe"),
+                new[] { "/Query", "/TN", AutostartTaskName },
+                timeoutMs: 4000).ConfigureAwait(false);
+            return res.ExitCode == 0;
         }
         catch { return false; }
     }
 
-    public static void SetAutostart(bool enabled, string? targetExePath = null)
+    public static void SetAutostart(bool enabled, string? targetExePath = null) =>
+        SetAutostartAsync(enabled, targetExePath).GetAwaiter().GetResult();
+
+    public static async Task SetAutostartAsync(bool enabled, string? targetExePath = null)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(RunRegKeyPath);
+        // Always remove legacy HKCU\Run entry (Windows skips Run entries for requireAdministrator manifests)
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunRegKeyPath, writable: true);
+            key?.DeleteValue(RunValueName, throwOnMissingValue: false);
+        }
+        catch { }
+
+        var schtasks = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe");
         if (!enabled)
         {
-            key.DeleteValue(RunValueName, throwOnMissingValue: false);
+            var delRes = await ProcessRunner.RunAsync(
+                schtasks,
+                new[] { "/Delete", "/TN", AutostartTaskName, "/F" },
+                timeoutMs: 6000).ConfigureAwait(false);
+            if (delRes.ExitCode != 0 && !delRes.StdErr.Contains("cannot find", StringComparison.OrdinalIgnoreCase) &&
+                !delRes.StdErr.Contains("не удается найти", StringComparison.OrdinalIgnoreCase) &&
+                !delRes.StdErr.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
+            {
+                if (await IsAutostartEnabledAsync().ConfigureAwait(false))
+                    throw new InvalidOperationException($"Не удалось удалить задачу автозапуска: {delRes.StdErr}");
+            }
             return;
         }
+
+        if (!ZapretServiceManager.IsAdministrator())
+            throw new InvalidOperationException("Для создания задачи автозапуска с повышенными правами требуются права администратора.");
+
         var exe = string.IsNullOrWhiteSpace(targetExePath)
             ? (IsInstalled ? InstalledExePath : (Environment.ProcessPath ?? Path.Combine(ConfigService.AppBaseDir, "ZapretHub.exe")))
             : targetExePath;
-        key.SetValue(RunValueName, $"\"{exe}\" --minimized", RegistryValueKind.String);
+        var fullExe = Path.GetFullPath(exe);
+        var workDir = Path.GetDirectoryName(fullExe) ?? ConfigService.AppBaseDir;
+
+        string userId;
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            userId = id.Name;
+        }
+        catch
+        {
+            userId = Environment.UserName;
+        }
+
+        var xml = $@"<?xml version=""1.0"" encoding=""UTF-16""?>
+<Task version=""1.4"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
+  <RegistrationInfo>
+    <Description>Автозапуск ZapretHub в трее при входе в систему</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{SecurityElement.Escape(userId)}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=""Author"">
+      <UserId>{SecurityElement.Escape(userId)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context=""Author"">
+    <Exec>
+      <Command>{SecurityElement.Escape(fullExe)}</Command>
+      <Arguments>--minimized</Arguments>
+      <WorkingDirectory>{SecurityElement.Escape(workDir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>";
+
+        var tempXml = Path.Combine(Path.GetTempPath(), $"ZapretHub_task_{Guid.NewGuid():N}.xml");
+        try
+        {
+            File.WriteAllText(tempXml, xml, Encoding.Unicode);
+            var res = await ProcessRunner.RunAsync(
+                schtasks,
+                new[] { "/Create", "/TN", AutostartTaskName, "/XML", tempXml, "/F" },
+                timeoutMs: 8000).ConfigureAwait(false);
+            if (res.ExitCode != 0)
+            {
+                var err = !string.IsNullOrEmpty(res.StdErr) ? res.StdErr : res.StdOut;
+                throw new InvalidOperationException($"schtasks завершился с кодом {res.ExitCode}: {err}");
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempXml)) File.Delete(tempXml); } catch { }
+        }
     }
 
     public static void LaunchElevatedInstall(bool createDesktopShortcut, bool enableAutostart)
@@ -96,10 +210,27 @@ public static class InstallService
         using var p = Process.Start(psi);
     }
 
-    public static async Task<(bool Ok, string Message)> InstallFromCurrentAsync(
+    private static void LogInstallStep(string step)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapretHub");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "install.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {step}\r\n", Utf8NoBom);
+        }
+        catch { }
+    }
+
+    public static Task<(bool Ok, string Message)> InstallFromCurrentAsync(
         bool createDesktopShortcut,
         bool enableAutostart,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null) =>
+        Task.Run(() => InstallFromCurrentCoreAsync(createDesktopShortcut, enableAutostart, progress));
+
+    private static async Task<(bool Ok, string Message)> InstallFromCurrentCoreAsync(
+        bool createDesktopShortcut,
+        bool enableAutostart,
+        IProgress<string>? progress)
     {
         if (!ZapretServiceManager.IsAdministrator())
             return (false, "Для установки в Program Files нужны права администратора.");
@@ -114,6 +245,7 @@ public static class InstallService
 
         try
         {
+            LogInstallStep("start");
             progress?.Report("Подготавливаю установку в Program Files\\ZapretHub...");
             Directory.CreateDirectory(dstDir);
 
@@ -127,20 +259,22 @@ public static class InstallService
                 ? "general (EXP)"
                 : preStatus.StrategyName;
 
-            // If we are running from an existing install upgrading itself, stop other instances first
+            // When running from portable or a different directory, stop existing installed instances first
             if (!srcDir.Equals(dstDir, StringComparison.OrdinalIgnoreCase))
             {
-                await TryStopExistingInstancesInDirAsync(dstDir);
+                await TryStopExistingInstancesInDirAsync(dstDir).ConfigureAwait(false);
 
                 // Release locked winws2.exe / WinDivert64.sys when overwriting an existing installation
                 if (hadServiceInDst || ZapretServiceManager.GetServiceImagePath(ZapretServiceManager.WinDivertServiceName)
                         .Contains(dstZapretDir, StringComparison.OrdinalIgnoreCase))
                 {
+                    LogInstallStep("remove_old_services");
                     progress?.Report("Останавливаю службу zapret на время обновления файлов...");
-                    await ZapretServiceManager.RemoveServicesAsync();
+                    await ZapretServiceManager.RemoveServicesAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                 }
 
                 // Copy main executable & README
+                LogInstallStep("copy_exe_and_core");
                 progress?.Report("Копирую ZapretHub.exe и компоненты...");
                 CopyFileWithRetry(srcExe, dstExe);
 
@@ -160,19 +294,25 @@ public static class InstallService
                 var srcZap = Path.Combine(srcDir, "zapret");
                 if (Directory.Exists(srcZap))
                 {
+                    LogInstallStep("copy_zapret");
                     progress?.Report("Копирую ядро zapret2 и списки...");
                     CopyDirectoryFiltered(srcZap, Path.Combine(dstDir, "zapret"), skipExistingUserFiles: true);
                 }
 
-                // Migrate portable user state -> %LocalAppData%\ZapretHub\ (if present)
+                // Migrate portable user state -> %LocalAppData%\ZapretHub\ (replacing stale settings if old ZapretDir no longer exists)
+                LogInstallStep("migrate_data");
                 progress?.Report("Переношу настройки в %LocalAppData%\\ZapretHub...");
                 MigratePortableDataToLocalAppData(srcDir, dstDir);
             }
 
             // Write .installed marker so ConfigService always uses %LocalAppData%\ZapretHub
-            File.WriteAllText(Path.Combine(dstDir, InstalledMarkerFile), $"installed={AppUpdaterService.GetCurrentVersion()}\r\n", Utf8NoBom);
+            FileIo.WriteAllTextAtomic(
+                Path.Combine(dstDir, InstalledMarkerFile),
+                $"installed={AppUpdaterService.GetCurrentVersion()}\r\n",
+                Utf8NoBom);
 
             // Create Start Menu & optional Desktop shortcuts
+            LogInstallStep("shortcuts_and_reg");
             progress?.Report("Создаю ярлыки и запись в «Приложения и возможности»...");
             TryCreateShortcut(StartMenuShortcutPath, dstExe, dstDir, "ZapretHub — обход блокировок DPI/DNS и Smart Geo-Bypass");
             if (createDesktopShortcut)
@@ -181,8 +321,9 @@ public static class InstallService
             // Register Add/Remove Programs entry
             RegisterUninstallEntry(dstDir, dstExe);
 
-            // Configure autostart (HKCU\Run with --minimized — zero UAC prompt on login)
-            SetAutostart(enableAutostart, dstExe);
+            // Configure autostart via Task Scheduler (HighestAvailable — zero UAC prompt on login)
+            LogInstallStep($"set_autostart={enableAutostart}");
+            await SetAutostartAsync(enableAutostart, dstExe).ConfigureAwait(false);
 
             // Rebind/restart zapret & WinDivert services if zapret service was already installed
             var st = ZapretServiceManager.GetStatus(dstZapretDir);
@@ -191,15 +332,30 @@ public static class InstallService
                  (ZapretServiceManager.IsZapretServiceStale(dstZapretDir) || ZapretServiceManager.IsWinDivertStale(dstZapretDir)));
             if (needReinstallSvc)
             {
+                LogInstallStep("rebind_services_start");
                 progress?.Report("Перепривязываю службы zapret и WinDivert к Program Files...");
                 var strat = (string.IsNullOrWhiteSpace(st.StrategyName) || st.StrategyName == "—") ? preStrategy : st.StrategyName;
                 var bat = Path.Combine(dstZapretDir, strat + ".bat");
                 if (!File.Exists(bat)) bat = Path.Combine(dstZapretDir, "general (EXP).bat");
                 if (File.Exists(bat))
-                    await ZapretServiceManager.InstallOrReinstallServiceAsync(dstZapretDir, bat);
+                {
+                    try
+                    {
+                        var (svcOk, svcLog) = await ZapretServiceManager.InstallOrReinstallServiceAsync(dstZapretDir, bat)
+                            .WaitAsync(TimeSpan.FromSeconds(45))
+                            .ConfigureAwait(false);
+                        LogInstallStep($"rebind_services_done ok={svcOk}");
+                        if (!svcOk) LogInstallStep($"rebind_services_warn: {NetworkHelpers.Truncate(svcLog, 200)}");
+                    }
+                    catch (TimeoutException)
+                    {
+                        LogInstallStep("rebind_services_timeout");
+                    }
+                }
             }
 
             // Launch installed copy
+            LogInstallStep("launch_installed");
             progress?.Report("Запускаю установленную версию ZapretHub...");
             if (!srcDir.Equals(dstDir, StringComparison.OrdinalIgnoreCase))
             {
@@ -209,12 +365,15 @@ public static class InstallService
                     WorkingDirectory = dstDir,
                     UseShellExecute = true
                 });
+                LogInstallStep($"launched_pid={launched?.Id ?? -1}");
             }
 
+            LogInstallStep("done");
             return (true, $"ZapretHub v{AppUpdaterService.GetCurrentVersion()} установлен в {dstDir}.");
         }
         catch (Exception ex)
         {
+            LogInstallStep($"error: {ex.Message}");
             return (false, $"Ошибка установки: {ex.Message}");
         }
     }
@@ -231,13 +390,19 @@ public static class InstallService
 
         try
         {
-            // Stop helper processes and remove zapret/WinDivert services
+            // Stop helper processes, clear stale owned proxy/PAC, and remove zapret/WinDivert services
+            GameTunnelService.Stop();
             KickGeoBypassService.Stop();
+            KickGeoBypassService.CleanupStalePacOnStartup();
             PsiphonCoreService.Stop();
             UsqueService.Stop();
             PsiphonService.Stop();
-            VpnHybridService.StopHybridProxy(restoreSystemProxy: false);
-            await TryStopExistingInstancesInDirAsync(installDir);
+            VpnHybridService.StopHybridProxy(restoreSystemProxyOverride: true);
+            await TryStopExistingInstancesInDirAsync(installDir, forceKillAfterWait: true);
+            TryKillProcessesInDir("tor", installDir);
+            TryKillProcessesInDir("usque", installDir);
+            TryKillProcessesInDir("psiphon3", installDir);
+            TryKillProcessesInDir("sing-box", installDir);
             await ZapretServiceManager.RemoveServicesAsync();
 
             // Disable autostart & remove shortcuts & uninstall registry key
@@ -303,10 +468,28 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
             "ZapretHub");
         Directory.CreateDirectory(dstData);
 
-        // Migrate settings.json updating embedded paths to Program Files\ZapretHub (do not overwrite existing installed settings)
+        var normSrc = Path.GetFullPath(srcPortableDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        // Migrate settings.json updating embedded paths to Program Files\ZapretHub.
+        // Replace an existing installed settings.json only if its saved ZapretDir no longer exists (stale v1.0 config).
         var srcSettings = Path.Combine(srcData, "settings.json");
         var dstSettings = Path.Combine(dstData, "settings.json");
-        if (File.Exists(srcSettings) && !File.Exists(dstSettings))
+        var shouldMigrateSettings = File.Exists(srcSettings);
+        if (shouldMigrateSettings && File.Exists(dstSettings))
+        {
+            try
+            {
+                var existing = JsonSerializer.Deserialize<Models.HubSettings>(File.ReadAllText(dstSettings, Encoding.UTF8));
+                var existingValid = existing != null &&
+                    !string.IsNullOrWhiteSpace(existing.ZapretDir) &&
+                    File.Exists(Path.Combine(existing.ZapretDir, "bin", "winws2.exe"));
+                if (existingValid)
+                    shouldMigrateSettings = false;
+                else
+                    File.Copy(dstSettings, dstSettings + ".bak", overwrite: true);
+            }
+            catch { }
+        }
+        if (shouldMigrateSettings)
         {
             try
             {
@@ -316,15 +499,15 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
                 {
                     settings.ZapretDir = Path.Combine(dstInstallDir, "zapret");
                     settings.PsiphonPath = Path.Combine(dstInstallDir, "core", "psiphon3.exe");
-                    if (!string.IsNullOrEmpty(settings.ProxyCorePath) && settings.ProxyCorePath.StartsWith(srcPortableDir, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrEmpty(settings.ProxyCorePath) && settings.ProxyCorePath.StartsWith(normSrc, StringComparison.OrdinalIgnoreCase))
                         settings.ProxyCorePath = Path.Combine(dstInstallDir, "core", Path.GetFileName(settings.ProxyCorePath));
-                    File.WriteAllText(dstSettings, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }), Utf8NoBom);
+                    FileIo.WriteAllTextAtomic(dstSettings, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }), Utf8NoBom);
                 }
             }
             catch { }
         }
 
-        foreach (var fileName in new[] { "usque-config.json", "psiphon.config", "server_list.dat", "tor-bridges.txt" })
+        foreach (var fileName in new[] { "usque-config.json", "usque-game-config.json", "psiphon.config", "server_list.dat", "tor-bridges.txt" })
         {
             var sf = Path.Combine(srcData, fileName);
             var df = Path.Combine(dstData, fileName);
@@ -347,6 +530,7 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
 
             var name = Path.GetFileName(file);
             if (name.Equals("usque-config.json", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("usque-game-config.json", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("psiphon.config", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("psiphon-runtime.config", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("server_list.dat", StringComparison.OrdinalIgnoreCase) ||
@@ -355,12 +539,9 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
 
             var target = Path.Combine(dstDir, rel);
             var isUserPreserved = skipExistingUserFiles && (
-                name.Contains("user", StringComparison.OrdinalIgnoreCase) ||
+                PreservedUserFiles.Contains(name, StringComparer.OrdinalIgnoreCase) ||
                 name.StartsWith("ACTIVE_", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith(".enabled", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("ipset-all.txt", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("ipset-all.txt.backup", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("targets.txt", StringComparison.OrdinalIgnoreCase));
+                name.EndsWith(".enabled", StringComparison.OrdinalIgnoreCase));
 
             if (isUserPreserved && File.Exists(target))
                 continue;
@@ -386,7 +567,7 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
         }
     }
 
-    private static async Task TryStopExistingInstancesInDirAsync(string installDir)
+    private static async Task TryStopExistingInstancesInDirAsync(string installDir, bool forceKillAfterWait = false)
     {
         var myPid = Environment.ProcessId;
         var normDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -427,10 +608,36 @@ Remove-Item -Path '{escSelf}' -Force -ErrorAction SilentlyContinue
                     using var cts = new CancellationTokenSource(4000);
                     try { await p.WaitForExitAsync(cts.Token); } catch { }
                 }
+                if (forceKillAfterWait && !p.HasExited)
+                {
+                    try { p.Kill(entireProcessTree: true); p.WaitForExit(1500); } catch { }
+                }
             }
             catch { }
             finally { p.Dispose(); }
         }
+    }
+
+    private static void TryKillProcessesInDir(string processName, string installDir)
+    {
+        var normDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        try
+        {
+            foreach (var p in Process.GetProcessesByName(processName))
+            {
+                try
+                {
+                    var path = p.MainModule?.FileName;
+                    if (!string.IsNullOrEmpty(path) && path.StartsWith(normDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!p.HasExited) { p.Kill(entireProcessTree: true); p.WaitForExit(1500); }
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
     }
 
     private static void RegisterUninstallEntry(string installDir, string exePath)

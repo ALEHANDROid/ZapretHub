@@ -46,18 +46,25 @@ public static class ListsService
         {
             res = ("any", 0);
         }
-        else
+        else if (fi.Length < 1024)
         {
-            var raw = File.ReadAllText(path, Encoding.UTF8);
-            if (string.IsNullOrWhiteSpace(raw)) res = ("any", 0);
-            else if (fi.Length < 1024 && raw.Contains("203.0.113.113/32", StringComparison.Ordinal)) res = ("none", 1);
+            var raw = File.ReadAllText(path, Encoding.UTF8).Trim();
+            if (raw.Length == 0) res = ("any", 0);
+            else if (raw.Equals("203.0.113.113/32", StringComparison.Ordinal)) res = ("none", 1);
             else
             {
                 int count = 0;
-                foreach (var line in File.ReadLines(path, Encoding.UTF8))
+                foreach (var line in raw.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
                     if (!string.IsNullOrWhiteSpace(line)) count++;
                 res = ("loaded", count);
             }
+        }
+        else
+        {
+            int count = 0;
+            foreach (var line in File.ReadLines(path, Encoding.UTF8))
+                if (!string.IsNullOrWhiteSpace(line)) count++;
+            res = ("loaded", count);
         }
 
         lock (IpsetCacheLock)
@@ -81,28 +88,21 @@ public static class ListsService
         if (targetMode == "none")
         {
             if (current == "loaded")
-            {
-                if (File.Exists(backupFile)) File.Delete(backupFile);
-                File.Move(listFile, backupFile);
-            }
-            File.WriteAllText(listFile, "203.0.113.113/32\r\n", Utf8NoBom);
+                File.Move(listFile, backupFile, overwrite: true);
+            FileIo.WriteAllTextAtomic(listFile, "203.0.113.113/32\r\n", Utf8NoBom);
         }
         else if (targetMode == "any")
         {
             if (current == "loaded")
-            {
-                if (File.Exists(backupFile)) File.Delete(backupFile);
-                File.Move(listFile, backupFile);
-            }
-            File.WriteAllText(listFile, "", Utf8NoBom);
+                File.Move(listFile, backupFile, overwrite: true);
+            FileIo.WriteAllTextAtomic(listFile, "", Utf8NoBom);
         }
         else if (targetMode == "loaded")
         {
             if (current == "loaded") return;
             if (!File.Exists(backupFile))
                 throw new FileNotFoundException("Нет файла lists\\ipset-all.txt.backup для восстановления списка loaded.");
-            if (File.Exists(listFile)) File.Delete(listFile);
-            File.Move(backupFile, listFile);
+            File.Move(backupFile, listFile, overwrite: true);
         }
         else
         {
@@ -177,6 +177,7 @@ public static class ListsService
 
     private static bool BytesMatchPrefix(byte[] ip, byte[] net, int prefix)
     {
+        if (ip.Length != net.Length || prefix < 0 || prefix > ip.Length * 8) return false;
         var fullBytes = prefix / 8;
         var remBits = prefix % 8;
         for (int i = 0; i < fullBytes; i++)
@@ -198,12 +199,16 @@ public static class ListsService
         if (mode != "loaded")
             throw new InvalidOperationException("Сначала переключите IPSet Filter в режим loaded.");
 
-        var path = Path.Combine(zapretDir, "lists", "ipset-all.txt");
-        var lines = File.ReadLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (!lines.Add(cidr)) return;
+        AppendUniqueLine(zapretDir, Path.Combine(zapretDir, "lists", "ipset-all.txt"), cidr);
+    }
 
-        ZapretServiceManager.BackupFileOnce(zapretDir, path);
-        File.AppendAllText(path, cidr + "\r\n", Utf8NoBom);
+    public static void AddCidrToIpsetBackup(string zapretDir, string cidr)
+    {
+        cidr = cidr.Trim();
+        if (!IsValidCidr(cidr, out _)) return;
+        var path = Path.Combine(zapretDir, "lists", "ipset-all.txt.backup");
+        if (!File.Exists(path)) return;
+        AppendUniqueLine(zapretDir, path, cidr);
     }
 
     public static void AddCidrToIpsetExcludeUser(string zapretDir, string cidr)
@@ -212,15 +217,30 @@ public static class ListsService
         if (!IsValidCidr(cidr, out _))
             throw new ArgumentException($"Некорректный CIDR: {cidr}");
 
-        var path = Path.Combine(zapretDir, "lists", "ipset-exclude-user.txt");
-        var lines = File.Exists(path)
+        AppendUniqueLine(zapretDir, Path.Combine(zapretDir, "lists", "ipset-exclude-user.txt"), cidr);
+    }
+
+    private static void AppendUniqueLine(string zapretDir, string path, string value)
+    {
+        var existing = File.Exists(path)
             ? File.ReadLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!lines.Add(cidr)) return;
+        if (!existing.Add(value)) return;
 
-        if (File.Exists(path)) ZapretServiceManager.BackupFileOnce(zapretDir, path);
+        var needsLeadingNewline = false;
+        if (File.Exists(path))
+        {
+            ZapretServiceManager.BackupFileOnce(zapretDir, path);
+            var fi = new FileInfo(path);
+            if (fi.Length > 0)
+            {
+                using var fs = File.OpenRead(path);
+                fs.Seek(-1, SeekOrigin.End);
+                needsLeadingNewline = fs.ReadByte() != '\n';
+            }
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.AppendAllText(path, cidr + "\r\n", Utf8NoBom);
+        File.AppendAllText(path, (needsLeadingNewline ? "\r\n" : "") + value + "\r\n", Utf8NoBom);
     }
 
     public static bool IsCidrExcluded(string zapretDir, string cidr)
@@ -238,18 +258,22 @@ public static class ListsService
 
     public static string ReadRelativeFile(string zapretDir, string relPath)
     {
-        var full = Path.Combine(zapretDir, relPath);
+        var full = Path.GetFullPath(Path.Combine(zapretDir, relPath));
+        if (!FileIo.IsPathInsideDirectory(full, zapretDir))
+            throw new ArgumentException($"Недопустимый относительный путь: {relPath}");
         return File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
     }
 
     public static void SaveRelativeFile(string zapretDir, string relPath, string content)
     {
-        var full = Path.Combine(zapretDir, relPath);
+        var full = Path.GetFullPath(Path.Combine(zapretDir, relPath));
+        if (!FileIo.IsPathInsideDirectory(full, zapretDir))
+            throw new ArgumentException($"Недопустимый относительный путь: {relPath}");
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         ZapretServiceManager.BackupFileOnce(zapretDir, full);
         var normalized = content.Replace("\r\n", "\n").Replace("\n", "\r\n");
         if (!normalized.EndsWith("\r\n")) normalized += "\r\n";
-        File.WriteAllText(full, normalized, Utf8NoBom);
+        FileIo.WriteAllTextAtomic(full, normalized, Utf8NoBom);
     }
 
     public static List<string> FindHostlistOverlaps(string zapretDir)
@@ -281,7 +305,7 @@ public static class ListsService
             {
                 removed += lines.Length - filtered.Length;
                 ZapretServiceManager.BackupFileOnce(zapretDir, full);
-                File.WriteAllText(full, string.Join("\r\n", filtered) + "\r\n", Utf8NoBom);
+                FileIo.WriteAllTextAtomic(full, string.Join("\r\n", filtered) + "\r\n", Utf8NoBom);
             }
         }
         return removed;
@@ -325,19 +349,15 @@ public static class ListsService
 
     private static void AddDomainToListFile(string zapretDir, string fileName, string domain)
     {
-        domain = domain.Trim().ToLowerInvariant();
-        domain = Regex.Replace(domain, @"^https?://", "");
-        var slash = domain.IndexOf('/');
-        if (slash >= 0) domain = domain[..slash];
-        if (string.IsNullOrWhiteSpace(domain) || !domain.Contains('.'))
+        var cleaned = NetworkHelpers.NormalizeDomains(new[] { domain }, excludeRussian: false).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Contains('\r') || cleaned.Contains('\n') || cleaned.Contains('#'))
             throw new ArgumentException($"Некорректный домен: {domain}");
 
         var full = Path.Combine(zapretDir, "lists", fileName);
         var set = ReadDomainSet(full);
-        if (set.Contains(domain)) return;
+        if (set.Contains(cleaned)) return;
 
-        ZapretServiceManager.BackupFileOnce(zapretDir, full);
-        File.AppendAllText(full, domain + "\r\n", Utf8NoBom);
+        AppendUniqueLine(zapretDir, full, cleaned);
     }
 
     public static List<(string Key, string Url)> LoadTargets(string zapretDir)

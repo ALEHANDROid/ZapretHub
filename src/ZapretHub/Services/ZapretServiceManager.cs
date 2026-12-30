@@ -146,6 +146,8 @@ public static partial class ZapretServiceManager
     private static string ExtractProfileAction(string batContent, string profileName)
     {
         var idx = batContent.IndexOf($"--name=\"{profileName}\"", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            idx = batContent.IndexOf($"--name={profileName}", StringComparison.OrdinalIgnoreCase);
         if (idx < 0) return "—";
         var end = batContent.IndexOf("--new", idx, StringComparison.OrdinalIgnoreCase);
         var slice = end > idx ? batContent[idx..end] : batContent[idx..];
@@ -175,7 +177,7 @@ public static partial class ZapretServiceManager
                 continue;
             }
             var k = line[..eq].Trim().ToLowerInvariant();
-            var v = line[(eq + 1)..].Trim();
+            var v = line[(eq + 1)..].Trim().ToLowerInvariant();
             if (k == "mode" && (v is "disabled" or "all" or "tcp" or "udp")) mode = v;
             else if (k == "tcp" && IsValidPortRange(v)) tcp = v.Replace(" ", "");
             else if (k == "udp" && IsValidPortRange(v)) udp = v.Replace(" ", "");
@@ -194,7 +196,7 @@ public static partial class ZapretServiceManager
 
         var path = Path.Combine(zapretDir, "utils", "game_filter.enabled");
         BackupFileOnce(zapretDir, path);
-        File.WriteAllText(path, $"mode={mode}\r\ntcp={tcpRange}\r\nudp={udpRange}\r\n", Utf8NoBom);
+        FileIo.WriteAllTextAtomic(path, $"mode={mode}\r\ntcp={tcpRange}\r\nudp={udpRange}\r\n", Utf8NoBom);
     }
 
     public static bool IsValidPortRange(string range)
@@ -234,7 +236,7 @@ public static partial class ZapretServiceManager
             throw new ArgumentException($"Неизвестный режим YouTube WS: {mode}");
         var path = Path.Combine(zapretDir, "utils", "youtube_ws.enabled");
         BackupFileOnce(zapretDir, path);
-        File.WriteAllText(path, $"mode={mode}\r\n", Utf8NoBom);
+        FileIo.WriteAllTextAtomic(path, $"mode={mode}\r\n", Utf8NoBom);
     }
 
     public static void SetCheckUpdatesEnabled(string zapretDir, bool enabled)
@@ -283,7 +285,10 @@ public static partial class ZapretServiceManager
     {
         if (targetActiveFileName is not ("ACTIVE_DISCORD_UDP.bin" or "ACTIVE_GAME_UDP.bin"))
             throw new ArgumentException("Недопустимое имя активного фейка.");
-        var dst = Path.Combine(zapretDir, "bin", targetActiveFileName);
+        var binDir = Path.Combine(zapretDir, "bin");
+        if (!FileIo.IsPathInsideDirectory(sourceFakeFullPath, binDir) || !File.Exists(sourceFakeFullPath))
+            throw new ArgumentException("Файл фейка должен находиться внутри папки zapret\\bin.");
+        var dst = Path.Combine(binDir, targetActiveFileName);
         BackupFileOnce(zapretDir, dst);
         File.Copy(sourceFakeFullPath, dst, true);
     }
@@ -390,6 +395,8 @@ public static partial class ZapretServiceManager
         var raw = GetServiceImagePath(WinDivertServiceName).Trim().Trim('"');
         if (string.IsNullOrEmpty(raw)) return false;
         if (raw.StartsWith(@"\??\", StringComparison.Ordinal)) raw = raw[4..];
+        else if (raw.StartsWith(@"\SystemRoot\", StringComparison.OrdinalIgnoreCase))
+            raw = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), raw[@"\SystemRoot\".Length..]);
         var expected = Path.GetFullPath(Path.Combine(zapretDir, "bin", "WinDivert64.sys"));
         try
         {
@@ -423,9 +430,9 @@ public static partial class ZapretServiceManager
             return (false, "Отказано: файл стратегии должен находиться внутри папки zapret.");
 
         var args = BuildWinws2Args(zapretDir, fullBat);
-        var escapedArgs = args.Replace("\"", "\\\"");
+        var innerCmd = $"\"{winws2}\" {args}";
+        var escapedBinPath = ProcessRunner.EscapeForScBinPath(innerCmd);
         var strategyName = Path.GetFileNameWithoutExtension(fullBat).Replace("\"", "");
-        var binPath = $"\\\"{winws2}\\\" {escapedArgs}";
 
         var log = new StringBuilder();
         var wdStale = IsWinDivertStale(zapretDir);
@@ -447,7 +454,7 @@ public static partial class ZapretServiceManager
             await Task.Delay(500);
         }
 
-        var createOut = await RunCommandAsync("sc.exe", $"create {ServiceName} binPath= \"{binPath}\" DisplayName= \"zapret\" start= auto");
+        var createOut = await RunCommandAsync("sc.exe", $"create {ServiceName} binPath= \"{escapedBinPath}\" DisplayName= \"zapret\" start= auto");
         log.AppendLine(createOut);
 
         await RunCommandAsync("sc.exe", $"description {ServiceName} \"Zapret DPI bypass software\"");
@@ -466,24 +473,28 @@ public static partial class ZapretServiceManager
         await Task.Delay(700);
 
         var status = GetStatus(zapretDir);
-        var ok = status.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || status.Winws2Pid.HasValue;
+        var ok = status.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase);
         return (ok, log.ToString().Trim());
     }
 
     public static async Task<(bool Ok, string Log)> StartServiceAsync()
     {
         if (!IsAdministrator()) return (false, "Нужны права администратора.");
-        var outText = await RunCommandAsync("sc.exe", $"start {ServiceName}");
+        var res = await ProcessRunner.RunRawArgsAsync("sc.exe", $"start {ServiceName}", 15000);
         await Task.Delay(500);
-        return (true, outText);
+        var (_, state) = WinServiceHelper.QueryState(ServiceName);
+        var ok = state.Equals("Running", StringComparison.OrdinalIgnoreCase);
+        return (ok, FormatResult("sc.exe", $"start {ServiceName}", res));
     }
 
     public static async Task<(bool Ok, string Log)> StopServiceAsync()
     {
         if (!IsAdministrator()) return (false, "Нужны права администратора.");
-        var outText = await RunCommandAsync("sc.exe", $"stop {ServiceName}");
+        var res = await ProcessRunner.RunRawArgsAsync("sc.exe", $"stop {ServiceName}", 15000);
         await Task.Delay(500);
-        return (true, outText);
+        var (exists, state) = WinServiceHelper.QueryState(ServiceName);
+        var ok = !exists || state.Equals("Stopped", StringComparison.OrdinalIgnoreCase);
+        return (ok, FormatResult("sc.exe", $"stop {ServiceName}", res));
     }
 
     public static async Task<(bool Ok, string Log)> RemoveServicesAsync()
@@ -498,7 +509,8 @@ public static partial class ZapretServiceManager
         sb.AppendLine(await RunCommandAsync("net.exe", "stop WinDivert14"));
         sb.AppendLine(await RunCommandAsync("sc.exe", "delete WinDivert14"));
         await Task.Delay(400);
-        return (true, sb.ToString().Trim());
+        var (exists, _) = WinServiceHelper.QueryState(ServiceName);
+        return (!exists, sb.ToString().Trim());
     }
 
     public static async Task<string> EnableTcpTimestampsAsync()
@@ -524,25 +536,20 @@ public static partial class ZapretServiceManager
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return $"Не удалось запустить {exe}";
-            var stdout = await p.StandardOutput.ReadToEndAsync();
-            var stderr = await p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            var combined = (stdout + "\n" + stderr).Trim();
-            return $"{exe} {args} -> exit {p.ExitCode}" + (string.IsNullOrEmpty(combined) ? "" : $": {combined}");
+            var res = await ProcessRunner.RunRawArgsAsync(exe, args, 15000);
+            return FormatResult(exe, args, res);
         }
         catch (Exception ex)
         {
             return $"{exe} error: {ex.Message}";
         }
+    }
+
+    private static string FormatResult(string exe, string args, ProcessRunner.Result res)
+    {
+        var combined = (res.StdOut + "\n" + res.StdErr).Trim();
+        var suffix = res.TimedOut ? " (timeout)" : "";
+        return $"{exe} {args} -> exit {res.ExitCode}{suffix}" + (string.IsNullOrEmpty(combined) ? "" : $": {combined}");
     }
 
     private static string ComputeSha256(string path)

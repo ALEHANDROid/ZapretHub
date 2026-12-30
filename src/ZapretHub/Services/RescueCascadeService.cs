@@ -13,7 +13,7 @@ public static class RescueCascadeService
         "general (ALT9).bat"
     };
 
-    public static async Task<string> EnsureGoldenProfileAsync(string zapretDir, IProgress<string>? log = null, CancellationToken ct = default)
+    public static async Task<(bool Changed, string Note)> EnsureGoldenProfileAsync(string zapretDir, IProgress<string>? log = null, CancellationToken ct = default)
     {
         var applied = new List<string>();
 
@@ -73,7 +73,9 @@ public static class RescueCascadeService
             catch { }
         }
 
-        return applied.Count > 0 ? string.Join(", ", applied) : "оптимальный профиль уже активен";
+        return applied.Count > 0
+            ? (true, string.Join(", ", applied))
+            : (false, "оптимальный профиль уже активен");
     }
 
     public static async Task<(bool Recovered, string Summary)> RunCascadeAsync(
@@ -90,10 +92,26 @@ public static class RescueCascadeService
         var dir = settings.ZapretDir;
         var isAdmin = ZapretServiceManager.IsAdministrator();
 
-        // Step 0: apply proven Golden Profile first (IPSet=none + GameFilter=udp + Xbox-DNS DoH + streaming/game lists)
-        log.Report("[1/6] Применяю оптимальный профиль (IPSet=none + GameFilter=udp + Xbox-DNS DoH)...");
-        var profileNote = await EnsureGoldenProfileAsync(dir, log, ct);
+        // Step 1: baseline probe BEFORE modifying the user's current working strategy
+        log.Report("[1/6] Проверяю текущую доступность видео, стримов, игр и сайтов...");
+        var initialProbe = await DiagnosticsService.RunLiveProbesAsync(dir, ct);
+        var bestOk = initialProbe.Count(r => r.IsOk);
+        var total = initialProbe.Count;
+        var minHealthy = Math.Max(1, (int)Math.Ceiling(total * 0.85));
+        log.Report($"      Текущий результат: {bestOk}/{total} OK.");
+
+        var st = ZapretServiceManager.GetStatus(dir);
+        var bestStrategy = st.StrategyName;
+        var alreadyRunning = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase);
+
+        if (alreadyRunning && bestOk >= minHealthy)
+            return (true, $"Соединение уже работает стабильно ({bestOk}/{total} OK, стратегия: {bestStrategy}).");
+
+        // Step 2: apply proven Golden Profile (IPSet=none + GameFilter=udp + Xbox-DNS DoH + streaming/game lists)
+        log.Report("[2/6] Применяю оптимальный профиль (IPSet=none + GameFilter=udp + Xbox-DNS DoH)...");
+        var (profileChanged, profileNote) = await EnsureGoldenProfileAsync(dir, log, ct);
         log.Report($"      Профиль: {profileNote}.");
+        var testedStrategies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (isAdmin)
         {
             var expBat = Path.Combine(dir, "general (EXP).bat");
@@ -101,23 +119,25 @@ public static class RescueCascadeService
             {
                 await ZapretServiceManager.InstallOrReinstallServiceAsync(dir, expBat);
                 await Task.Delay(700, ct);
+                testedStrategies.Add("general (EXP).bat");
+                var afterGolden = await DiagnosticsService.RunLiveProbesAsync(dir, ct);
+                var gOk = afterGolden.Count(r => r.IsOk);
+                log.Report($"      После оптимального профиля (general (EXP)): {gOk}/{total} OK.");
+                if (gOk >= bestOk)
+                {
+                    bestOk = gOk;
+                    bestStrategy = "general (EXP)";
+                }
+                if (bestOk >= minHealthy)
+                    return (true, $"Восстановлено оптимальным профилем ({bestOk}/{total} OK): {profileNote}.");
             }
         }
+        else if (profileChanged)
+        {
+            log.Report("      Без прав администратора служба zapret2 не перезапускалась.");
+        }
 
-        // Step 1: baseline probe
-        log.Report("[2/6] Проверяю доступность видео, стримов, игр и сайтов...");
-        var baseline = await DiagnosticsService.RunLiveProbesAsync(dir, ct);
-        var bestOk = baseline.Count(r => r.IsOk);
-        var total = baseline.Count;
-        log.Report($"      Результат сейчас: {bestOk}/{total} OK.");
-
-        var minHealthy = Math.Max(1, (int)Math.Ceiling(total * 0.85));
-        if (bestOk >= minHealthy)
-            return (true, $"Всё готово ({bestOk}/{total} OK): {profileNote}.");
-
-        // Step 2: ensure zapret2 running with fallback strategies
-        var st = ZapretServiceManager.GetStatus(dir);
-        var bestStrategy = st.StrategyName;
+        // Step 3: try fallback zapret2 strategies (skipping already-tested ones)
         if (isAdmin)
         {
             log.Report("[3/6] Пробую резервные стратегии zapret2...");
@@ -126,6 +146,7 @@ public static class RescueCascadeService
             foreach (var batName in FallbackStrategies)
             {
                 ct.ThrowIfCancellationRequested();
+                if (!testedStrategies.Add(batName)) continue;
                 var batPath = Path.Combine(dir, batName);
                 if (!File.Exists(batPath)) continue;
 
@@ -147,27 +168,25 @@ public static class RescueCascadeService
             }
 
             // Ensure best strategy stays installed
-            if (!string.IsNullOrWhiteSpace(bestStrategy) && bestStrategy != "—")
-            {
-                var bestBat = Path.Combine(dir, bestStrategy + ".bat");
-                if (File.Exists(bestBat))
-                    await ZapretServiceManager.InstallOrReinstallServiceAsync(dir, bestBat);
-            }
+            var finalStrat = (string.IsNullOrWhiteSpace(bestStrategy) || bestStrategy == "—") ? "general (EXP)" : bestStrategy;
+            var bestBat = Path.Combine(dir, finalStrat + ".bat");
+            if (File.Exists(bestBat))
+                await ZapretServiceManager.InstallOrReinstallServiceAsync(dir, bestBat);
         }
         else
         {
-            log.Report("[2/6] Пропуск перебора стратегий — нет прав администратора.");
+            log.Report("[3/6] Пропуск перебора стратегий — нет прав администратора.");
         }
 
-        // Step 3: try IPSet any
-        if (allowIpsetAny && isAdmin && ListsService.GetIpsetStatus(dir).Mode != "any")
+        // Step 4: try IPSet any
+        var prevMode = ListsService.GetIpsetStatus(dir).Mode;
+        if (allowIpsetAny && isAdmin && prevMode != "any" && prevMode != "missing")
         {
-            log.Report("[3/6] Переключаю IPSet Filter в режим any для максимального охвата IP...");
-            var prevMode = ListsService.GetIpsetStatus(dir).Mode;
+            log.Report("[4/6] Переключаю IPSet Filter в режим any для максимального охвата IP...");
             try
             {
                 ListsService.SetIpsetMode(dir, "any");
-                var bestBat = Path.Combine(dir, (bestStrategy == "—" ? "general (EXP)" : bestStrategy) + ".bat");
+                var bestBat = Path.Combine(dir, (string.IsNullOrWhiteSpace(bestStrategy) || bestStrategy == "—" ? "general (EXP)" : bestStrategy) + ".bat");
                 if (File.Exists(bestBat))
                     await ZapretServiceManager.InstallOrReinstallServiceAsync(dir, bestBat);
                 await Task.Delay(600, ct);
@@ -196,13 +215,13 @@ public static class RescueCascadeService
         }
         else
         {
-            log.Report("[3/6] Шаг IPSet any пропущен.");
+            log.Report("[4/6] Шаг IPSet any пропущен.");
         }
 
-        // Step 4: Cloudflare WARP Proxy (coexists with zapret2, MASQUE h2-only) -> fallback to full WARP
+        // Step 5: Cloudflare WARP Proxy (coexists with zapret2, MASQUE h2-only) -> fallback to full WARP
         if (allowWarpFallback)
         {
-            log.Report($"[4/6] Пробую Cloudflare WARP в режиме proxy (127.0.0.1:{settings.WarpProxyPort}, MASQUE h2-only) совместно с zapret2...");
+            log.Report($"[5/6] Пробую Cloudflare WARP в режиме proxy (127.0.0.1:{settings.WarpProxyPort}, MASQUE h2-only) совместно с zapret2...");
             await VpnHybridService.StartWarpProxyCoexistAsync(settings.WarpProxyPort, "MASQUE", "h2-only");
             await Task.Delay(2500, ct);
             var warpProxyStatus = await VpnHybridService.GetWarpStatusAsync();
@@ -229,22 +248,26 @@ public static class RescueCascadeService
                         return (true, $"Переключено на Cloudflare WARP ({ok}/{total} OK).");
                     await VpnHybridService.WarpDisconnectAsync();
                 }
+                // Restore best zapret2 strategy when WARP Full didn't help
+                var restoreBat = Path.Combine(dir, (string.IsNullOrWhiteSpace(bestStrategy) || bestStrategy == "—" ? "general (EXP)" : bestStrategy) + ".bat");
+                if (File.Exists(restoreBat))
+                    await ZapretServiceManager.InstallOrReinstallServiceAsync(dir, restoreBat);
             }
         }
         else
         {
-            log.Report("[4/6] Шаг Cloudflare WARP пропущен.");
+            log.Report("[5/6] Шаг Cloudflare WARP пропущен.");
         }
 
-        // Step 5: Tor (Snowflake / obfs4) fallback
+        // Step 6: Tor (Snowflake / obfs4) fallback
         if (allowTorFallback && !string.IsNullOrEmpty(TorService.FindTorExe()))
         {
-            log.Report($"[5/6] Запускаю встроенный Tor ({torTransport}) как аварийный канал...");
+            log.Report($"[6/6] Запускаю встроенный Tor ({torTransport}) как аварийный канал...");
             try
             {
                 var msg = torService.Start(torTransport, settings.TorSocksPort, settings.TorHttpPort, customBridges, settings.TorSetSystemProxy);
                 log.Report($"      {msg}");
-                log.Report("[6/6] Ожидайте Bootstrap 100% во вкладке «Спасение» (может занять 20–90 сек на Snowflake).");
+                log.Report("      Ожидайте Bootstrap 100% во вкладке «Спасение» (может занять 20–90 сек на Snowflake).");
                 return (true, $"Активирован аварийный Tor ({torTransport}): SOCKS5 127.0.0.1:{settings.TorSocksPort}, HTTP 127.0.0.1:{settings.TorHttpPort}.");
             }
             catch (Exception ex)
@@ -254,7 +277,7 @@ public static class RescueCascadeService
         }
         else
         {
-            log.Report("[5/6] Шаг Tor пропущен (выключен или tor.exe не найден).");
+            log.Report("[6/6] Шаг Tor пропущен (выключен или tor.exe не найден).");
         }
 
         return (false, $"Частичное восстановление: {bestOk}/{total} OK (стратегия: {bestStrategy}). Для жёстких IP-банов включите Tor (Snowflake/obfs4), Psiphon или собственный VLESS.");

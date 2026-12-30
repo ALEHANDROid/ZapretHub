@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using System.Web;
 using Microsoft.Win32;
 using ZapretHub.Models;
 
@@ -10,18 +9,36 @@ namespace ZapretHub.Services;
 
 public static class VpnHybridService
 {
-    private const string WarpCliPath = @"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe";
-    private const string AmneziaPath = @"C:\Program Files\AmneziaVPN\AmneziaVPN.exe";
-    private const string OpenVpnPath = @"C:\Program Files\OpenVPN Connect\OpenVPNConnect.exe";
+    private const string InternetSettingsRegPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    private static readonly string ProgramFilesDir = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+    private static string WarpCliPath => Path.Combine(ProgramFilesDir, "Cloudflare", "Cloudflare WARP", "warp-cli.exe");
+    private static string AmneziaPath => Path.Combine(ProgramFilesDir, "AmneziaVPN", "AmneziaVPN.exe");
+    private static string OpenVpnPath => Path.Combine(ProgramFilesDir, "OpenVPN Connect", "OpenVPNConnect.exe");
 
+    private static readonly object Sync = new();
     private static Process? _proxyProcess;
+    private static bool _ownsSysProxy;
+    private static string _sysProxyOwner = "";
+    private static bool _hasSysProxyBackup;
+    private static object? _origProxyEnable;
+    private static object? _origProxyServer;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
-    public static bool IsProxyCoreRunning => _proxyProcess is { HasExited: false };
+    public static bool IsProxyCoreRunning
+    {
+        get
+        {
+            lock (Sync)
+            {
+                try { return _proxyProcess is { HasExited: false }; }
+                catch { return false; }
+            }
+        }
+    }
 
     public static string SplitConfigPath => Path.Combine(ConfigService.AppDataDir, "sing-box-split.json");
 
-    public static async Task<List<VpnClientStatus>> DetectVpnClientsAsync(string customVpnPath)
+    public static async Task<List<VpnClientStatus>> DetectVpnClientsAsync(string customVpnPath, CancellationToken ct = default)
     {
         var list = new List<VpnClientStatus>();
 
@@ -31,9 +48,9 @@ public static class VpnHybridService
             DisplayName = "Cloudflare WARP",
             Installed = File.Exists(WarpCliPath),
             ExePath = WarpCliPath,
-            ServiceRunning = IsServiceRunning("CloudflareWARP")
+            ServiceRunning = WinServiceHelper.IsRunning("CloudflareWARP")
         };
-        warp.Status = warp.Installed ? await GetWarpStatusAsync() : "Не установлен";
+        warp.Status = warp.Installed ? await GetWarpStatusAsync(ct) : "Не установлен";
         list.Add(warp);
 
         var amn = new VpnClientStatus
@@ -42,7 +59,7 @@ public static class VpnHybridService
             DisplayName = "AmneziaVPN",
             Installed = File.Exists(AmneziaPath),
             ExePath = AmneziaPath,
-            ServiceRunning = IsServiceRunning("AmneziaVPN-service")
+            ServiceRunning = WinServiceHelper.IsRunning("AmneziaVPN-service")
         };
         amn.Status = amn.Installed
             ? (IsProcessRunning("AmneziaVPN") ? "Клиент запущен" : (amn.ServiceRunning ? "Служба активна" : "Установлен"))
@@ -55,7 +72,7 @@ public static class VpnHybridService
             DisplayName = "OpenVPN Connect",
             Installed = File.Exists(OpenVpnPath),
             ExePath = OpenVpnPath,
-            ServiceRunning = IsServiceRunning("agent_ovpnconnect")
+            ServiceRunning = WinServiceHelper.IsRunning("agent_ovpnconnect")
         };
         ovpn.Status = ovpn.Installed
             ? (IsProcessRunning("OpenVPNConnect") ? "Клиент запущен" : (ovpn.ServiceRunning ? "Служба активна" : "Установлен"))
@@ -64,76 +81,65 @@ public static class VpnHybridService
 
         if (!string.IsNullOrWhiteSpace(customVpnPath))
         {
+            var exists = File.Exists(customVpnPath);
             list.Add(new VpnClientStatus
             {
                 Id = "custom",
                 DisplayName = "Свой VPN-клиент",
-                Installed = File.Exists(customVpnPath),
+                Installed = exists,
                 ExePath = customVpnPath,
-                Status = File.Exists(customVpnPath) ? "Найден" : "Файл не найден"
+                Status = exists ? "Найден" : "Файл не найден"
             });
         }
 
         return list;
     }
 
-    public static async Task<string> GetWarpStatusAsync()
+    public static async Task<string> GetWarpStatusAsync(CancellationToken ct = default)
     {
         if (!File.Exists(WarpCliPath)) return "Не установлен";
         try
         {
-            var psi = new ProcessStartInfo(WarpCliPath, "status")
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return "Ошибка запуска";
-            var text = (await p.StandardOutput.ReadToEndAsync()).Trim();
-            await p.WaitForExitAsync();
+            var res = await ProcessRunner.RunAsync(WarpCliPath, new[] { "status" }, 6000, null, ct);
+            var text = res.StdOut;
             if (text.Contains("Connected", StringComparison.OrdinalIgnoreCase) && !text.Contains("Disconnected", StringComparison.OrdinalIgnoreCase))
                 return "Connected";
             if (text.Contains("Disconnected", StringComparison.OrdinalIgnoreCase))
                 return "Disconnected";
             if (text.Contains("Connecting", StringComparison.OrdinalIgnoreCase))
                 return "Connecting";
+            if (res.TimedOut) return "Таймаут";
             return text.Split('\n').FirstOrDefault()?.Trim() ?? "Неизвестно";
         }
         catch (Exception ex) { return $"Ошибка: {ex.Message}"; }
     }
 
-    public static async Task<string> WarpConnectAsync()
-        => File.Exists(WarpCliPath) ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, "connect") : "warp-cli.exe не найден.";
+    public static async Task<string> WarpConnectAsync(CancellationToken ct = default)
+        => File.Exists(WarpCliPath) ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "connect" }, 10000, null, ct)) : "warp-cli.exe не найден.";
 
-    public static async Task<string> WarpDisconnectAsync()
-        => File.Exists(WarpCliPath) ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, "disconnect") : "warp-cli.exe не найден.";
+    public static async Task<string> WarpDisconnectAsync(CancellationToken ct = default)
+        => File.Exists(WarpCliPath) ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "disconnect" }, 10000, null, ct)) : "warp-cli.exe не найден.";
 
-    public static async Task<(string Mode, string Protocol, string MasqueOpt)> GetWarpSettingsSummaryAsync()
+    private static string FormatWarpResult(ProcessRunner.Result r)
+    {
+        var txt = string.IsNullOrEmpty(r.StdOut) ? r.StdErr : r.StdOut;
+        return r.ExitCode == 0 ? (string.IsNullOrEmpty(txt) ? "OK" : txt) : $"exit {r.ExitCode}: {txt}";
+    }
+
+    public static async Task<(string Mode, string Protocol, string MasqueOpt)> GetWarpSettingsSummaryAsync(CancellationToken ct = default)
     {
         if (!File.Exists(WarpCliPath)) return ("—", "—", "—");
         try
         {
-            var psi = new ProcessStartInfo(WarpCliPath, "settings")
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return ("—", "—", "—");
-            var text = await p.StandardOutput.ReadToEndAsync();
-            await p.WaitForExitAsync();
-
+            var res = await ProcessRunner.RunAsync(WarpCliPath, new[] { "settings" }, 6000, null, ct);
             var mode = "—";
             var proto = "—";
             var masque = "—";
-            foreach (var raw in text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var raw in res.StdOut.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
             {
                 var l = raw.Trim();
-                if (l.Contains("Mode:", StringComparison.OrdinalIgnoreCase) && !l.Contains("Exclude mode", StringComparison.OrdinalIgnoreCase))
+                if ((l.StartsWith("Mode:", StringComparison.OrdinalIgnoreCase) || l.Contains(") Mode:", StringComparison.OrdinalIgnoreCase) || l.Contains("\tMode:", StringComparison.OrdinalIgnoreCase)) &&
+                    !l.Contains("Exclude mode", StringComparison.OrdinalIgnoreCase))
                     mode = l[(l.IndexOf("Mode:", StringComparison.OrdinalIgnoreCase) + 5)..].Trim();
                 else if (l.Contains("WARP tunnel protocol:", StringComparison.OrdinalIgnoreCase))
                     proto = l[(l.IndexOf("WARP tunnel protocol:", StringComparison.OrdinalIgnoreCase) + 21)..].Trim();
@@ -145,59 +151,59 @@ public static class VpnHybridService
         catch { return ("—", "—", "—"); }
     }
 
-    public static async Task<string> SetWarpModeAsync(string mode)
+    public static async Task<string> SetWarpModeAsync(string mode, CancellationToken ct = default)
     {
         if (mode is not ("warp" or "warp+doh" or "proxy" or "doh" or "dot" or "tunnel_only"))
             throw new ArgumentException($"Неизвестный режим WARP: {mode}");
         return File.Exists(WarpCliPath)
-            ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, $"mode {mode}")
+            ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "mode", mode }, 8000, null, ct))
             : "warp-cli.exe не найден.";
     }
 
-    public static async Task<string> SetWarpProxyPortAsync(int port)
+    public static async Task<string> SetWarpProxyPortAsync(int port, CancellationToken ct = default)
     {
         if (port is < 1024 or > 65535) throw new ArgumentException("Порт WARP Proxy должен быть 1024–65535.");
         return File.Exists(WarpCliPath)
-            ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, $"proxy port {port}")
+            ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "proxy", "port", port.ToString() }, 8000, null, ct))
             : "warp-cli.exe не найден.";
     }
 
-    public static async Task<string> SetWarpProtocolAsync(string protocol)
+    public static async Task<string> SetWarpProtocolAsync(string protocol, CancellationToken ct = default)
     {
         if (protocol is not ("MASQUE" or "WireGuard"))
             throw new ArgumentException($"Неизвестный протокол WARP: {protocol}");
         return File.Exists(WarpCliPath)
-            ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, $"tunnel protocol set {protocol}")
+            ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "tunnel", "protocol", "set", protocol }, 8000, null, ct))
             : "warp-cli.exe не найден.";
     }
 
-    public static async Task<string> SetWarpMasqueOptionAsync(string option)
+    public static async Task<string> SetWarpMasqueOptionAsync(string option, CancellationToken ct = default)
     {
         if (option is not ("h3-with-h2-fallback" or "h2-only" or "h3-only"))
             throw new ArgumentException($"Неизвестная опция MASQUE: {option}");
         return File.Exists(WarpCliPath)
-            ? await ZapretServiceManager.RunCommandAsync(WarpCliPath, $"tunnel masque-options set {option}")
+            ? FormatWarpResult(await ProcessRunner.RunAsync(WarpCliPath, new[] { "tunnel", "masque-options", "set", option }, 8000, null, ct))
             : "warp-cli.exe не найден.";
     }
 
-    public static async Task<string> StartWarpProxyCoexistAsync(int port, string protocol, string masqueOption)
+    public static async Task<string> StartWarpProxyCoexistAsync(int port, string protocol, string masqueOption, CancellationToken ct = default)
     {
         if (!File.Exists(WarpCliPath)) return "warp-cli.exe не найден.";
         var sb = new StringBuilder();
-        sb.AppendLine(await SetWarpModeAsync("proxy"));
-        sb.AppendLine(await SetWarpProxyPortAsync(port));
-        sb.AppendLine(await SetWarpProtocolAsync(protocol));
-        if (protocol == "MASQUE")
-            sb.AppendLine(await SetWarpMasqueOptionAsync(masqueOption));
-        sb.AppendLine(await WarpConnectAsync());
+        sb.AppendLine(await SetWarpModeAsync("proxy", ct));
+        sb.AppendLine(await SetWarpProxyPortAsync(port, ct));
+        sb.AppendLine(await SetWarpProtocolAsync(protocol, ct));
+        if (protocol.Equals("MASQUE", StringComparison.OrdinalIgnoreCase))
+            sb.AppendLine(await SetWarpMasqueOptionAsync(masqueOption, ct));
+        sb.AppendLine(await WarpConnectAsync(ct));
         return sb.ToString().Trim();
     }
 
-    public static async Task<string> EnableWarpDohCoexistAsync()
+    public static async Task<string> EnableWarpDohCoexistAsync(CancellationToken ct = default)
     {
         if (!File.Exists(WarpCliPath)) return "warp-cli.exe не найден.";
-        var m = await SetWarpModeAsync("doh");
-        var c = await WarpConnectAsync();
+        var m = await SetWarpModeAsync("doh", ct);
+        var c = await WarpConnectAsync(ct);
         return $"{m}\n{c}";
     }
 
@@ -210,38 +216,60 @@ public static class VpnHybridService
             "custom" => customPath,
             _ => ""
         };
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            throw new FileNotFoundException($"Исполняемый файл VPN не найден: {path}");
+        if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            throw new FileNotFoundException($"Исполняемый файл VPN (.exe) не найден: {path}");
         using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
+    private static Dictionary<string, string> ParseQueryPreservePlus(string query)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var q = query.TrimStart('?');
+        if (string.IsNullOrEmpty(q)) return dict;
+        foreach (var part in q.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=');
+            if (eq < 0) dict[Uri.UnescapeDataString(part)] = "";
+            else dict[Uri.UnescapeDataString(part[..eq])] = Uri.UnescapeDataString(part[(eq + 1)..]);
+        }
+        return dict;
+    }
+
+    private static string GetNonEmpty(Dictionary<string, string> q, string key, string fallback)
+        => q.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim() : fallback;
+
     public static ParsedProxyProfile ParseProxyUri(string rawUri)
     {
-        rawUri = rawUri.Trim();
+        rawUri = (rawUri ?? "").Trim();
         if (string.IsNullOrEmpty(rawUri))
             throw new ArgumentException("URI прокси пуст.");
 
         if (rawUri.StartsWith("vless://", StringComparison.OrdinalIgnoreCase))
         {
             var u = new Uri(rawUri);
-            var q = HttpUtility.ParseQueryString(u.Query);
+            var q = ParseQueryPreservePlus(u.Query);
+            var security = GetNonEmpty(q, "security", "none").ToLowerInvariant();
+            var pbk = GetNonEmpty(q, "pbk", "");
+            if (security == "reality" && string.IsNullOrEmpty(pbk))
+                throw new ArgumentException("В VLESS Reality отсутствует обязательный параметр pbk (public_key).");
+
             return new ParsedProxyProfile
             {
                 Protocol = "vless",
                 UsernameOrUuid = Uri.UnescapeDataString(u.UserInfo),
-                Host = u.Host,
+                Host = u.DnsSafeHost,
                 Port = u.Port > 0 ? u.Port : 443,
                 Tag = string.IsNullOrEmpty(u.Fragment) ? "vless-out" : Uri.UnescapeDataString(u.Fragment.TrimStart('#')),
-                Network = q["type"] ?? "tcp",
-                Security = q["security"] ?? "none",
-                Sni = q["sni"] ?? "",
-                Fingerprint = q["fp"] ?? "chrome",
-                PublicKey = q["pbk"] ?? "",
-                ShortId = q["sid"] ?? "",
-                Flow = q["flow"] ?? "",
-                Path = q["path"] ?? "",
-                HostHeader = q["host"] ?? "",
-                ServiceName = q["serviceName"] ?? ""
+                Network = GetNonEmpty(q, "type", "tcp").ToLowerInvariant(),
+                Security = security,
+                Sni = GetNonEmpty(q, "sni", ""),
+                Fingerprint = GetNonEmpty(q, "fp", "chrome"),
+                PublicKey = pbk,
+                ShortId = GetNonEmpty(q, "sid", ""),
+                Flow = GetNonEmpty(q, "flow", ""),
+                Path = GetNonEmpty(q, "path", ""),
+                HostHeader = GetNonEmpty(q, "host", ""),
+                ServiceName = GetNonEmpty(q, "serviceName", "")
             };
         }
 
@@ -254,11 +282,12 @@ public static class VpnHybridService
                 : rawUri;
             var u = new Uri(normalized);
             var userInfo = u.UserInfo.Split(':', 2);
+            var isHttp = u.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase);
             return new ParsedProxyProfile
             {
-                Protocol = u.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ? "http" : "socks",
-                Host = u.Host,
-                Port = u.Port > 0 ? u.Port : (u.Scheme == "http" ? 8080 : 1080),
+                Protocol = isHttp ? "http" : "socks",
+                Host = u.DnsSafeHost,
+                Port = u.Port > 0 ? u.Port : (isHttp ? 8080 : 1080),
                 UsernameOrUuid = userInfo.Length > 0 ? Uri.UnescapeDataString(userInfo[0]) : "",
                 Password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : "",
                 Tag = string.IsNullOrEmpty(u.Fragment) ? "upstream" : Uri.UnescapeDataString(u.Fragment.TrimStart('#')),
@@ -270,7 +299,7 @@ public static class VpnHybridService
         throw new ArgumentException("Поддерживаются форматы vless://, socks5:// и http://");
     }
 
-    public static string GenerateSingBoxSplitConfig(ParsedProxyProfile profile, IEnumerable<string> proxyDomains, int localPort)
+    public static string GenerateSingBoxSplitConfig(ParsedProxyProfile profile, IEnumerable<string>? proxyDomains, int localPort)
     {
         var outbound = new Dictionary<string, object>
         {
@@ -285,7 +314,8 @@ public static class VpnHybridService
             outbound["uuid"] = profile.UsernameOrUuid;
             if (!string.IsNullOrEmpty(profile.Flow)) outbound["flow"] = profile.Flow;
 
-            if (profile.Security is "tls" or "reality")
+            var sec = (profile.Security ?? "none").ToLowerInvariant();
+            if (sec is "tls" or "reality")
             {
                 var tls = new Dictionary<string, object>
                 {
@@ -297,7 +327,7 @@ public static class VpnHybridService
                         ["fingerprint"] = string.IsNullOrEmpty(profile.Fingerprint) ? "chrome" : profile.Fingerprint
                     }
                 };
-                if (profile.Security == "reality")
+                if (sec == "reality")
                 {
                     tls["reality"] = new Dictionary<string, object>
                     {
@@ -309,7 +339,8 @@ public static class VpnHybridService
                 outbound["tls"] = tls;
             }
 
-            if (profile.Network == "ws")
+            var net = (profile.Network ?? "tcp").ToLowerInvariant();
+            if (net == "ws")
             {
                 var transport = new Dictionary<string, object> { ["type"] = "ws" };
                 if (!string.IsNullOrEmpty(profile.Path)) transport["path"] = profile.Path;
@@ -317,7 +348,7 @@ public static class VpnHybridService
                     transport["headers"] = new Dictionary<string, string> { ["Host"] = profile.HostHeader };
                 outbound["transport"] = transport;
             }
-            else if (profile.Network == "grpc")
+            else if (net == "grpc")
             {
                 outbound["transport"] = new Dictionary<string, object>
                 {
@@ -332,11 +363,7 @@ public static class VpnHybridService
             if (!string.IsNullOrEmpty(profile.Password)) outbound["password"] = profile.Password;
         }
 
-        var cleanDomains = proxyDomains
-            .Select(d => d.Trim().ToLowerInvariant())
-            .Where(d => !string.IsNullOrEmpty(d) && d.Contains('.'))
-            .Distinct()
-            .ToArray();
+        var cleanDomains = NetworkHelpers.NormalizeDomains(proxyDomains, excludeRussian: true);
 
         var config = new Dictionary<string, object>
         {
@@ -362,7 +389,7 @@ public static class VpnHybridService
                 ["rules"] = new object[]
                 {
                     new Dictionary<string, object> { ["ip_is_private"] = true, ["outbound"] = "direct" },
-                    new Dictionary<string, object> { ["domain_suffix"] = new[] { ".ru", ".рф", ".su" }, ["outbound"] = "direct" },
+                    new Dictionary<string, object> { ["domain_suffix"] = new[] { ".ru", ".рф", ".xn--p1ai", ".su" }, ["outbound"] = "direct" },
                     new Dictionary<string, object> { ["domain_suffix"] = cleanDomains, ["outbound"] = "proxy" }
                 }
             }
@@ -373,66 +400,139 @@ public static class VpnHybridService
 
     public static string StartHybridProxy(HubSettings settings, string rawUri)
     {
-        StopHybridProxy(settings.EnableSystemProxyInHybrid);
-
-        if (string.IsNullOrWhiteSpace(settings.ProxyCorePath) || !File.Exists(settings.ProxyCorePath))
+        if (settings.LocalProxyPort is < 1024 or > 65535)
+            throw new ArgumentException("Локальный порт должен быть 1024–65535.");
+        if (string.IsNullOrWhiteSpace(settings.ProxyCorePath) || !settings.ProxyCorePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(settings.ProxyCorePath))
             throw new FileNotFoundException("Укажите путь к sing-box.exe (своё ядро прокси).");
 
         var profile = ParseProxyUri(rawUri);
         var json = GenerateSingBoxSplitConfig(profile, settings.ProxyDomains, settings.LocalProxyPort);
-        Directory.CreateDirectory(ConfigService.AppDataDir);
-        File.WriteAllText(SplitConfigPath, json, Utf8NoBom);
 
-        var psi = new ProcessStartInfo(settings.ProxyCorePath, $"run -c \"{SplitConfigPath}\"")
+        StopHybridProxy();
+        FileIo.WriteAllTextAtomic(SplitConfigPath, json, Utf8NoBom);
+
+        var psi = new ProcessStartInfo(settings.ProxyCorePath)
         {
             CreateNoWindow = true,
             UseShellExecute = false
         };
-        _proxyProcess = Process.Start(psi);
-        if (_proxyProcess == null) throw new InvalidOperationException("Не удалось запустить ядро прокси.");
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(SplitConfigPath);
+
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Не удалось запустить ядро прокси.");
+        proc.Exited += (_, _) =>
+        {
+            bool owned;
+            bool clearProxy;
+            lock (Sync)
+            {
+                owned = ReferenceEquals(_proxyProcess, proc);
+                if (owned)
+                {
+                    _proxyProcess = null;
+                    clearProxy = _ownsSysProxy;
+                    _ownsSysProxy = false;
+                }
+                else clearProxy = false;
+            }
+            try { proc.Dispose(); } catch { }
+            if (owned && clearProxy) ClearOwnedSystemProxy("hybrid");
+        };
+        proc.EnableRaisingEvents = true;
+
+        if (proc.WaitForExit(350))
+        {
+            try { proc.Dispose(); } catch { }
+            throw new InvalidOperationException("Ядро прокси завершилось сразу после запуска (проверьте URI/конфиг).");
+        }
+
+        lock (Sync) _proxyProcess = proc;
 
         if (settings.EnableSystemProxyInHybrid)
-            SetWindowsSystemProxy(true, $"127.0.0.1:{settings.LocalProxyPort}");
+        {
+            SetOwnedSystemProxy("hybrid", $"127.0.0.1:{settings.LocalProxyPort}");
+            lock (Sync) _ownsSysProxy = true;
+        }
 
         return $"Локальный split-прокси запущен на 127.0.0.1:{settings.LocalProxyPort} ({profile.RawSummary})";
     }
 
-    public static void StopHybridProxy(bool restoreSystemProxy)
+    public static void StopHybridProxy(bool? restoreSystemProxyOverride = null)
     {
-        try
+        Process? procToKill;
+        bool clearProxy;
+        lock (Sync)
         {
-            if (_proxyProcess is { HasExited: false })
+            procToKill = _proxyProcess;
+            _proxyProcess = null;
+            clearProxy = _ownsSysProxy || restoreSystemProxyOverride == true;
+            _ownsSysProxy = false;
+        }
+        FileIo.KillAndDispose(ref procToKill, 1500);
+        try { if (File.Exists(SplitConfigPath)) File.Delete(SplitConfigPath); } catch { }
+        if (clearProxy) ClearOwnedSystemProxy("hybrid");
+    }
+
+    public static void SetOwnedSystemProxy(string owner, string server)
+    {
+        lock (Sync)
+        {
+            try
             {
-                _proxyProcess.Kill(true);
-                _proxyProcess.WaitForExit(1500);
+                using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
+                if (key == null) return;
+                if (!_hasSysProxyBackup)
+                {
+                    _origProxyEnable = key.GetValue("ProxyEnable");
+                    _origProxyServer = key.GetValue("ProxyServer");
+                    _hasSysProxyBackup = true;
+                }
+                key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                if (!string.IsNullOrEmpty(server))
+                    key.SetValue("ProxyServer", server, RegistryValueKind.String);
+                _sysProxyOwner = owner;
+                WinInetHelper.NotifySettingsChanged();
+            }
+            catch { }
+        }
+    }
+
+    public static void ClearOwnedSystemProxy(string owner)
+    {
+        lock (Sync)
+        {
+            if (!_hasSysProxyBackup) return;
+            if (!string.IsNullOrEmpty(_sysProxyOwner) && !_sysProxyOwner.Equals(owner, StringComparison.OrdinalIgnoreCase))
+                return;
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
+                if (key != null)
+                {
+                    if (_origProxyEnable == null) key.DeleteValue("ProxyEnable", false);
+                    else key.SetValue("ProxyEnable", _origProxyEnable, RegistryValueKind.DWord);
+                    if (_origProxyServer == null) key.DeleteValue("ProxyServer", false);
+                    else key.SetValue("ProxyServer", _origProxyServer, RegistryValueKind.String);
+                    WinInetHelper.NotifySettingsChanged();
+                }
+            }
+            catch { }
+            finally
+            {
+                _hasSysProxyBackup = false;
+                _sysProxyOwner = "";
+                _origProxyEnable = null;
+                _origProxyServer = null;
             }
         }
-        catch { }
-        finally
-        {
-            _proxyProcess?.Dispose();
-            _proxyProcess = null;
-        }
-
-        if (restoreSystemProxy)
-            SetWindowsSystemProxy(false, "");
     }
 
     public static void SetWindowsSystemProxy(bool enabled, string server)
     {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true);
-            if (key == null) return;
-            key.SetValue("ProxyEnable", enabled ? 1 : 0, RegistryValueKind.DWord);
-            if (enabled && !string.IsNullOrEmpty(server))
-                key.SetValue("ProxyServer", server, RegistryValueKind.String);
-        }
-        catch { }
+        if (enabled) SetOwnedSystemProxy("manual", server);
+        else ClearOwnedSystemProxy("manual");
     }
-
-    private static bool IsServiceRunning(string serviceName)
-        => WinServiceHelper.IsRunning(serviceName);
 
     private static bool IsProcessRunning(string name)
     {

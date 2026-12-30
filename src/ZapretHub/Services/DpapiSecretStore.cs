@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace ZapretHub.Services;
@@ -8,10 +9,7 @@ public static class DpapiSecretStore
 {
     private const int CRYPTPROTECT_UI_FORBIDDEN = 0x1;
 
-    private static string SecretsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "ZapretHub",
-        "secrets.dat");
+    private static string SecretsPath => Path.Combine(ConfigService.AppDataDir, "secrets.dat");
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DataBlob
@@ -45,8 +43,6 @@ public static class DpapiSecretStore
 
     public static void SaveProxyUri(string uri)
     {
-        var dir = Path.GetDirectoryName(SecretsPath)!;
-        Directory.CreateDirectory(dir);
         if (string.IsNullOrWhiteSpace(uri))
         {
             if (File.Exists(SecretsPath)) File.Delete(SecretsPath);
@@ -54,22 +50,31 @@ public static class DpapiSecretStore
         }
 
         var plain = Encoding.UTF8.GetBytes(uri.Trim());
-        var encrypted = Protect(plain);
-        File.WriteAllBytes(SecretsPath, encrypted);
+        try
+        {
+            var encrypted = Protect(plain);
+            FileIo.WriteAllBytesAtomic(SecretsPath, encrypted);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     public static string LoadProxyUri()
     {
         if (!File.Exists(SecretsPath)) return "";
+        byte[]? plain = null;
         try
         {
             var encrypted = File.ReadAllBytes(SecretsPath);
-            var plain = Unprotect(encrypted);
+            plain = Unprotect(encrypted);
             return Encoding.UTF8.GetString(plain);
         }
-        catch
+        catch { return ""; }
+        finally
         {
-            return "";
+            if (plain != null) CryptographicOperations.ZeroMemory(plain);
         }
     }
 
@@ -87,15 +92,9 @@ public static class DpapiSecretStore
                 Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
                 return result;
             }
-            finally
-            {
-                LocalFree(outBlob.pbData);
-            }
+            finally { LocalFree(outBlob.pbData); }
         }
-        finally
-        {
-            inHandle.Free();
-        }
+        finally { inHandle.Free(); }
     }
 
     private static byte[] Unprotect(byte[] data)
@@ -112,14 +111,8 @@ public static class DpapiSecretStore
                 Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
                 return result;
             }
-            finally
-            {
-                LocalFree(outBlob.pbData);
-            }
+            finally { LocalFree(outBlob.pbData); }
         }
-        finally
-        {
-            inHandle.Free();
-        }
+        finally { inHandle.Free(); }
     }
 }

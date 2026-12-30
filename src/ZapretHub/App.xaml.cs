@@ -34,12 +34,14 @@ public partial class App : System.Windows.Application
         // If launched with --wait-pid <pid> (e.g. UAC relaunch), wait cleanly for the old process to exit first
         for (int i = 0; i < e.Args.Length - 1; i++)
         {
-            if (e.Args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) && int.TryParse(e.Args[i + 1], out var oldPid))
+            if (e.Args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(e.Args[i + 1], out var oldPid) &&
+                oldPid > 0 && oldPid != Environment.ProcessId)
             {
                 try
                 {
                     using var old = Process.GetProcessById(oldPid);
-                    old.WaitForExit(6000);
+                    old.WaitForExit(8000);
                 }
                 catch { }
             }
@@ -48,18 +50,30 @@ public partial class App : System.Windows.Application
         // Handle --minimized (used by Windows login autostart)
         StartMinimizedArg = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
-        // Handle --install / --uninstall headless modes before single-instance locking
+        // Handle --install / --uninstall / --autostart-* headless modes before single-instance locking
         var isInstall = e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase));
         var isUninstall = e.Args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase));
+        var isAutostartOn = e.Args.Any(a => a.Equals("--autostart-on", StringComparison.OrdinalIgnoreCase));
+        var isAutostartOff = e.Args.Any(a => a.Equals("--autostart-off", StringComparison.OrdinalIgnoreCase));
+        _headlessMode = isInstall || isUninstall || isAutostartOn || isAutostartOff;
+        if (isAutostartOn || isAutostartOff)
+        {
+            try
+            {
+                InstallService.SetAutostart(isAutostartOn, Environment.ProcessPath);
+                Shutdown(0);
+            }
+            catch { Shutdown(1); }
+            return;
+        }
         if (isInstall)
         {
             var desktop = e.Args.Any(a => a.Equals("--desktop", StringComparison.OrdinalIgnoreCase));
             var autostart = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
             if (!ZapretServiceManager.IsAdministrator())
             {
-                try { InstallService.LaunchElevatedInstall(desktop, autostart); }
-                catch (Exception ex) { MessageBox.Show(ex.Message, "Установка ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning); }
-                Shutdown(0);
+                try { InstallService.LaunchElevatedInstall(desktop, autostart); Shutdown(0); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "Установка ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning); Shutdown(1); }
                 return;
             }
             var (ok, msg) = Task.Run(() => InstallService.InstallFromCurrentAsync(desktop, autostart)).GetAwaiter().GetResult();
@@ -73,9 +87,12 @@ public partial class App : System.Windows.Application
             var quiet = e.Args.Any(a => a.Equals("--quiet", StringComparison.OrdinalIgnoreCase));
             if (!ZapretServiceManager.IsAdministrator())
             {
-                try { InstallService.LaunchElevatedUninstall(quiet); }
-                catch (Exception ex) { MessageBox.Show(ex.Message, "Удаление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning); }
-                Shutdown(0);
+                try { InstallService.LaunchElevatedUninstall(quiet); Shutdown(0); }
+                catch (Exception ex)
+                {
+                    if (!quiet) MessageBox.Show(ex.Message, "Удаление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Shutdown(1);
+                }
                 return;
             }
             bool removeData = false;
@@ -176,10 +193,29 @@ public partial class App : System.Windows.Application
         catch { }
     }
 
+    private static bool _showingUnhandled;
+    private static bool _headlessMode;
+
     protected override void OnExit(ExitEventArgs e)
     {
-        try { _showWaitHandle?.Unregister(null); } catch { }
-        try { _exitWaitHandle?.Unregister(null); } catch { }
+        try
+        {
+            if (_showWaitHandle != null)
+            {
+                using var done = new ManualResetEvent(false);
+                if (_showWaitHandle.Unregister(done)) done.WaitOne(1000);
+            }
+        }
+        catch { }
+        try
+        {
+            if (_exitWaitHandle != null)
+            {
+                using var done = new ManualResetEvent(false);
+                if (_exitWaitHandle.Unregister(done)) done.WaitOne(1000);
+            }
+        }
+        catch { }
         _showWaitHandle = null;
         _exitWaitHandle = null;
         try { _showEvent?.Dispose(); } catch { }
@@ -191,15 +227,29 @@ public partial class App : System.Windows.Application
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        MessageBox.Show($"Ошибка интерфейса:\n{e.Exception.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
+        TryLogCrash("UI", e.Exception);
+        if (_headlessMode || _showingUnhandled) return;
+        _showingUnhandled = true;
+        try { MessageBox.Show($"Ошибка интерфейса:\n{e.Exception.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { _showingUnhandled = false; }
     }
 
     private void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
-        if (e.ExceptionObject is Exception ex)
+        if (e.ExceptionObject is not Exception ex) return;
+        TryLogCrash("FATAL", ex);
+        if (_headlessMode || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA) return;
+        try { MessageBox.Show($"Критическая ошибка:\n{ex.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error); } catch { }
+    }
+
+    private static void TryLogCrash(string kind, Exception ex)
+    {
+        try
         {
-            MessageBox.Show($"Критическая ошибка:\n{ex.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error);
+            var path = System.IO.Path.Combine(ConfigService.AppDataDir, "crash.log");
+            System.IO.File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kind}: {ex}\r\n\r\n");
         }
+        catch { }
     }
 }

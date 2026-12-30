@@ -24,15 +24,20 @@ public static class SubscriptionService
 
     private static HttpClient CreateClient()
     {
-        var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(5) };
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(5)
+        };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 2 * 1024 * 1024 };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretHub/1.5");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(NetworkHelpers.DefaultUserAgent);
         return client;
     }
 
     public static async Task<List<SubscriptionNodeRow>> LoadAndCheckAsync(string urlOrText, CancellationToken ct = default)
     {
-        var raw = urlOrText.Trim();
+        var raw = (urlOrText ?? "").Trim();
         if (string.IsNullOrEmpty(raw))
             throw new ArgumentException("Вставьте ссылку на подписку (https://...) или список узлов/Base64.");
 
@@ -41,25 +46,20 @@ public static class SubscriptionService
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reqCts.CancelAfter(TimeSpan.FromSeconds(15));
-            content = (await SharedClient.GetStringAsync(raw, reqCts.Token)).Trim();
+            content = (await NetworkHelpers.GetStringHttpsOnlyAsync(SharedClient, raw, reqCts.Token)).Trim();
         }
 
         var lines = DecodeSubscriptionLines(content);
         var parsed = new List<(ParsedProxyProfile Profile, string Raw)>();
         foreach (var line in lines)
         {
-            try
-            {
-                var p = VpnHybridService.ParseProxyUri(line);
-                parsed.Add((p, line));
-            }
+            try { parsed.Add((VpnHybridService.ParseProxyUri(line), line)); }
             catch { }
         }
 
         if (parsed.Count == 0)
             throw new InvalidOperationException("Не найдено поддерживаемых узлов (vless://, socks5://, http://).");
 
-        // Cap at 60 nodes to keep check fast and polite
         var slice = parsed.Take(60).ToList();
         using var sem = new SemaphoreSlim(12);
         var tasks = slice.Select(async item =>
@@ -78,7 +78,7 @@ public static class SubscriptionService
 
     public static List<string> DecodeSubscriptionLines(string content)
     {
-        var trimmed = content.Trim();
+        var trimmed = (content ?? "").Trim().TrimStart('\uFEFF');
         if (!trimmed.Contains("://", StringComparison.Ordinal))
         {
             try
@@ -86,8 +86,7 @@ public static class SubscriptionService
                 var b64 = trimmed.Replace("\r", "").Replace("\n", "").Replace(" ", "").Replace('-', '+').Replace('_', '/');
                 var mod = b64.Length % 4;
                 if (mod > 0) b64 += new string('=', 4 - mod);
-                var bytes = Convert.FromBase64String(b64);
-                var decoded = Encoding.UTF8.GetString(bytes);
+                var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64)).TrimStart('\uFEFF');
                 if (decoded.Contains("://", StringComparison.Ordinal)) trimmed = decoded;
             }
             catch { }

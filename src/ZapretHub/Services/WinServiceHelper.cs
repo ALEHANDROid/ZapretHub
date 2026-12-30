@@ -10,6 +10,7 @@ public static class WinServiceHelper
     private const uint SERVICE_WIN32 = 0x00000030;
     private const uint SERVICE_ACTIVE = 0x00000001;
     private const int SC_ENUM_PROCESS_INFO = 0;
+    private const uint MAX_ENUM_BYTES = 16u * 1024 * 1024;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SERVICE_STATUS
@@ -107,23 +108,28 @@ public static class WinServiceHelper
         {
             uint needed = 0, returned = 0, resume = 0;
             EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, IntPtr.Zero, 0, out needed, out returned, ref resume, null);
-            if (needed == 0) return list;
-
-            var buf = Marshal.AllocHGlobal((int)needed);
-            try
+            for (int attempt = 0; attempt < 2 && needed > 0 && needed <= MAX_ENUM_BYTES; attempt++)
             {
-                resume = 0;
-                if (!EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, buf, needed, out needed, out returned, ref resume, null))
-                    return list;
-
-                var structSize = Marshal.SizeOf<ENUM_SERVICE_STATUS_PROCESS>();
-                for (int i = 0; i < returned; i++)
+                var bufSize = needed + 4096;
+                if (bufSize > MAX_ENUM_BYTES) bufSize = MAX_ENUM_BYTES;
+                var buf = Marshal.AllocHGlobal((int)bufSize);
+                try
                 {
-                    var item = Marshal.PtrToStructure<ENUM_SERVICE_STATUS_PROCESS>(IntPtr.Add(buf, i * structSize));
-                    list.Add((item.lpServiceName ?? "", item.lpDisplayName ?? "", StateToString(item.ServiceStatusProcess.dwCurrentState)));
+                    resume = 0;
+                    if (EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, buf, bufSize, out needed, out returned, ref resume, null))
+                    {
+                        var structSize = Marshal.SizeOf<ENUM_SERVICE_STATUS_PROCESS>();
+                        for (int i = 0; i < returned; i++)
+                        {
+                            var item = Marshal.PtrToStructure<ENUM_SERVICE_STATUS_PROCESS>(IntPtr.Add(buf, i * structSize));
+                            list.Add((item.lpServiceName ?? "", item.lpDisplayName ?? "", StateToString(item.ServiceStatusProcess.dwCurrentState)));
+                        }
+                        break;
+                    }
+                    if (Marshal.GetLastWin32Error() != 234) break; // ERROR_MORE_DATA
                 }
+                finally { Marshal.FreeHGlobal(buf); }
             }
-            finally { Marshal.FreeHGlobal(buf); }
         }
         finally { CloseServiceHandle(scm); }
         return list;

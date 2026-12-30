@@ -24,6 +24,8 @@ public sealed class HubSettings
     public bool TorSetSystemProxy { get; set; } = false;
     public bool AutoKickGeoBypass { get; set; } = true;
     public bool ChainPsiphonViaWarpProxy { get; set; } = true;
+    public bool AutoGameUdpTunnel { get; set; } = true;
+    public List<string> GameTunnelExtraCidrs { get; set; } = new();
     public string PsiphonPath { get; set; } = "";
     public List<string> GeoBypassDomains { get; set; } = new()
     {
@@ -71,7 +73,8 @@ public sealed class HubSettings
     public string WarpMode { get; set; } = "proxy";
     public string WarpProtocol { get; set; } = "MASQUE";
     public string WarpMasqueOption { get; set; } = "h3-with-h2-fallback";
-    public string PreferredVpn { get; set; } = "warp";
+    public bool AutoPromoteGeoOnKick { get; set; } = true;
+    public string PsiphonEgressRegion { get; set; } = "";
     public string CustomVpnPath { get; set; } = "";
     public string ProxyCorePath { get; set; } = "";
     public int LocalProxyPort { get; set; } = 2080;

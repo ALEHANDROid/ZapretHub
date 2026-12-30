@@ -1,14 +1,18 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ZapretHub.Models;
 
 namespace ZapretHub.Services;
 
-public static class ConfigService
+public static partial class ConfigService
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+
+    [GeneratedRegex(@"\d+")]
+    private static partial Regex DigitsRegex();
 
     public static string AppBaseDir => AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
@@ -23,6 +27,8 @@ public static class ConfigService
     public static string EmbeddedPsiphonCoreI686Path => Path.Combine(AppBaseDir, "core", "psiphon-tunnel-core-i686.exe");
 
     public static string EmbeddedUsquePath => Path.Combine(AppBaseDir, "core", "usque.exe");
+
+    public static string EmbeddedWintunPath => Path.Combine(AppBaseDir, "core", "wintun.dll");
 
     public static bool IsInstalledMode => InstallService.IsInstalled;
 
@@ -74,7 +80,7 @@ public static class ConfigService
     {
         Directory.CreateDirectory(AppDataDir);
         var json = JsonSerializer.Serialize(settings, JsonOpts);
-        File.WriteAllText(SettingsPath, json, Utf8NoBom);
+        FileIo.WriteAllTextAtomic(SettingsPath, json, Utf8NoBom);
     }
 
     public static string DetectZapretDir(string preferred)
@@ -87,12 +93,12 @@ public static class ConfigService
         if (!string.IsNullOrWhiteSpace(preferred) && File.Exists(Path.Combine(preferred, "bin", "winws2.exe")))
             return preferred;
 
-        // 3. Existing external zapret-discord-youtube-* folder on C:\
+        // 3. Existing external zapret-discord-youtube-* folder on C:\ (natural version sort: 1.10 > 1.9)
         try
         {
             var candidates = Directory.GetDirectories(@"C:\", "zapret-discord-youtube-*")
                 .Where(d => File.Exists(Path.Combine(d, "bin", "winws2.exe")))
-                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(d => DigitsRegex().Replace(Path.GetFileName(d), m => m.Value.PadLeft(8, '0')), StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (candidates.Count > 0) return candidates[0];
         }

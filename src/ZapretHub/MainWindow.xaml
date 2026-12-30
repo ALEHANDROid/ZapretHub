@@ -120,22 +120,22 @@
 
           <!-- 2 Clean Action Buttons -->
           <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="🛠  Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
-          <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Для стримов и сайтов с жёстким ограничением по стране (например, slots/casino)" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
+          <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Смена региона через скрытый Psiphon (без окна программы) для Kick (slots/casino), Miro, ChatGPT, DeepL и Notion" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
 
           <!-- Thin Install & Autostart Row -->
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
             <CheckBox x:Name="ChkSimpleAutostart" Content="Автозапуск с Windows" FontSize="11.5" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Click="ChkAutostart_Click"/>
             <TextBlock x:Name="TxtSimpleInstallSep" Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="8,0"/>
-            <Button x:Name="BtnSimpleInstall" Content="⬇ Установить на ПК" ToolTip="Полноценная установка в Program Files\ZapretHub с переносом настроек, ярлыками и удалением через Windows" Background="Transparent" BorderThickness="0" Foreground="#60A5FA" FontSize="11.5" Padding="4,2" Cursor="Hand" Click="BtnInstallPc_Click"/>
+            <Button x:Name="BtnSimpleInstall" Style="{StaticResource LinkBtn}" Content="⬇ Установить на ПК" ToolTip="Полноценная установка в Program Files\ZapretHub с переносом настроек, ярлыками и удалением через Windows" Foreground="#60A5FA" FontSize="11.5" Padding="4,2" Click="BtnInstallPc_Click"/>
           </StackPanel>
 
           <!-- Thin Feedback Row -->
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
-            <Button x:Name="BtnSimpleCopyReport" Content="📋 Отчёт" ToolTip="Скопировать обезличенный отчёт (без IP, путей и ключей)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnCopyAnonReport_Click"/>
+            <Button x:Name="BtnSimpleCopyReport" Style="{StaticResource LinkBtn}" Content="📋 Отчёт" ToolTip="Скопировать обезличенный отчёт (без IP, путей и ключей)" FontSize="11.5" Click="BtnCopyAnonReport_Click"/>
             <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
-            <Button x:Name="BtnSimpleReportIssue" Content="🐞 Ошибка" ToolTip="Сообщить об ошибке или проблеме с игрой/сайтом (GitHub Issues)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnReportIssue_Click"/>
+            <Button x:Name="BtnSimpleReportIssue" Style="{StaticResource LinkBtn}" Content="🐞 Ошибка" ToolTip="Сообщить об ошибке или проблеме с игрой/сайтом (GitHub Issues)" FontSize="11.5" Click="BtnReportIssue_Click"/>
             <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
-            <Button x:Name="BtnSimpleDiscussions" Content="💬 Отзыв" ToolTip="Задать вопрос, оставить отзыв или предложить идею (GitHub Discussions)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnOpenDiscussions_Click"/>
+            <Button x:Name="BtnSimpleDiscussions" Style="{StaticResource LinkBtn}" Content="💬 Отзыв" ToolTip="Задать вопрос, оставить отзыв или предложить идею (GitHub Discussions)" FontSize="11.5" Click="BtnOpenDiscussions_Click"/>
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
@@ -174,7 +174,7 @@
           <CheckBox x:Name="ChkAutostart" Content="Автозапуск с Windows" Margin="0,0,0,8" Click="ChkAutostart_Click"/>
           <Button x:Name="BtnAdvInstallPc" Style="{StaticResource SecondaryBtn}" Content="⬇ Установить на ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Click="BtnInstallPc_Click"/>
           <Button x:Name="BtnAdvUninstallPc" Style="{StaticResource SecondaryBtn}" Content="🗑 Удалить с ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed" Click="BtnUninstallPc_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.6.0 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.6.2 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
@@ -559,6 +559,21 @@
                 <TextBlock x:Name="TxtGameDetails" Text="Выберите игру в таблице выше после сканирования." FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="BtnOpenGameIpset" Style="{StaticResource SecondaryBtn}" Content="📂 ipset-game-eu.txt" Margin="0,0,8,0" Click="BtnOpenGameIpset_Click"/>
+                    <Button x:Name="BtnAdvGameTunnel" Style="{StaticResource PrimaryBtn}" Content="🎮 Включить туннель" Click="BtnGameTunnel_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="Точечный игровой туннель (AWS EU / EA — Fortnite, Battlefield 6)" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtGameTunnelStatus" Text="Статус: Остановлен" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                <TextBlock Text="Направляет через встроенный usque HTTP/2 (Wintun) ТОЛЬКО подсети AWS EU EC2 и EA из ipset-game-eu.txt (без 0.0.0.0/0 и без Akamai 2.16.0.0/13). .ru, YouTube, Discord, Steam, Twitch, Marathon и Back 4 Blood идут напрямую." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                <CheckBox x:Name="ChkAutoGameTunnel" Content="Автоматически включать игровой туннель при обнаружении Fortnite / Battlefield / Apex (если есть права администратора)" Click="ChkAutoGameTunnel_Click"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
 
           <!-- PAGE 5: DIAGNOSTICS -->
@@ -815,7 +830,25 @@
                   </StackPanel>
                 </DockPanel>
                 <CheckBox x:Name="ChkAutoKickBypass" Content="Автоматически включать при нажатии «ВКЛЮЧИТЬ» в простом режиме" IsChecked="True" Margin="0,0,0,5" Click="ChkAutoKickBypass_Click"/>
+                <CheckBox x:Name="ChkAutoPromoteKick" Content="Автоматически менять регион (скрытый Psiphon) при открытии Kick, Miro, OpenAI и DeepL" IsChecked="True" Margin="0,0,0,5" Click="ChkAutoKickBypass_Click"/>
                 <CheckBox x:Name="ChkChainWarpPsiphon" Content="Ускорять Psiphon через WARP (встроенный usque HTTP/2 или WARP Proxy — без отдельной установки)" IsChecked="True" Margin="0,0,0,6" Click="ChkAutoKickBypass_Click"/>
+                <WrapPanel Margin="0,0,0,6">
+                  <TextBlock Text="Регион Psiphon:" VerticalAlignment="Center" FontSize="12" Margin="0,0,8,0"/>
+                  <ComboBox x:Name="CmbPsiphonRegion" Style="{StaticResource DarkCombo}" Width="210" SelectionChanged="CmbPsiphonRegion_SelectionChanged">
+                    <ComboBoxItem Tag="" Content="Авто (лучшая скорость)"/>
+                    <ComboBoxItem Tag="DE" Content="DE — Германия"/>
+                    <ComboBoxItem Tag="NL" Content="NL — Нидерланды"/>
+                    <ComboBoxItem Tag="FI" Content="FI — Финляндия"/>
+                    <ComboBoxItem Tag="SE" Content="SE — Швеция"/>
+                    <ComboBoxItem Tag="PL" Content="PL — Польша"/>
+                    <ComboBoxItem Tag="FR" Content="FR — Франция"/>
+                    <ComboBoxItem Tag="GB" Content="GB — Великобритания"/>
+                    <ComboBoxItem Tag="US" Content="US — США"/>
+                    <ComboBoxItem Tag="CA" Content="CA — Канада"/>
+                    <ComboBoxItem Tag="JP" Content="JP — Япония"/>
+                    <ComboBoxItem Tag="SG" Content="SG — Сингапур"/>
+                  </ComboBox>
+                </WrapPanel>
                 <TextBlock Text="Домены через Smart Split-PAC (по одному на строку; видео 1080p60 Kick, YouTube 4K, Twitch, .ru и игры всегда напрямую):" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,4"/>
                 <TextBox x:Name="TxtGeoBypassDomains" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="11.5" AcceptsReturn="True" Height="96" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
                 <WrapPanel>

@@ -1,9 +1,9 @@
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -46,10 +46,7 @@ public static class DnsGuardService
     public const string MarathonSignonProbeHost = "www6.signon2.deadorbit.net";
     public const string MarathonSignonAltHost = "www6.signon2.gravityshavings.net";
 
-    private static readonly string BackupFilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "ZapretHub",
-        "dns_backup.json");
+    private static string BackupFilePath => Path.Combine(ConfigService.AppDataDir, "dns_backup.json");
 
     private static readonly HttpClient DohClient = new(new SocketsHttpHandler
     {
@@ -165,8 +162,7 @@ public static class DnsGuardService
             if (hasSmartDnsDiff)
             {
                 report.MarathonSignonViaSmartDns =
-                    report.SystemSignonIp == report.XboxDohSignonIp ||
-                    report.SystemSignonIp != report.CloudflareDohSignonIp;
+                    report.SystemSignonIp.Equals(report.XboxDohSignonIp, StringComparison.OrdinalIgnoreCase);
             }
             else if (report.IsXboxDohConfigured && !report.NrptOverrideActive)
             {
@@ -270,6 +266,7 @@ public static class DnsGuardService
             var wkTmpl = wk?.GetValue("Template") as string ?? "";
             var wkOk = wkTmpl.Contains("xbox-dns.ru", StringComparison.OrdinalIgnoreCase);
 
+            var ifaceExplicit = false;
             var ifaceOk = false;
             if (!string.IsNullOrWhiteSpace(adapterGuid))
             {
@@ -277,6 +274,7 @@ public static class DnsGuardService
                     $@"SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\{adapterGuid}\DohInterfaceSettings\Doh\{XboxDnsPrimary}");
                 if (iface != null)
                 {
+                    ifaceExplicit = true;
                     var flags = iface.GetValue("DohFlags");
                     var tmpl = iface.GetValue("DohTemplate") as string ?? "";
                     var flagsNum = flags is long l ? l : flags is int i ? i : 0;
@@ -284,7 +282,7 @@ public static class DnsGuardService
                 }
             }
 
-            return wkOk || ifaceOk;
+            return ifaceExplicit ? ifaceOk : wkOk;
         }
         catch { return false; }
     }
@@ -299,12 +297,31 @@ public static class DnsGuardService
         if (string.IsNullOrWhiteSpace(alias))
             return (false, "Не найден активный сетевой адаптер Ethernet или Wi-Fi.");
 
+        // Resolve GUID and current DNS of the TARGET adapter (not always the auto-detected one)
+        var targetGuid = alias.Equals(detectedName, StringComparison.OrdinalIgnoreCase) ? detectedGuid : "";
+        var targetDns = alias.Equals(detectedName, StringComparison.OrdinalIgnoreCase) ? currentDns : Array.Empty<string>();
+        try
+        {
+            var targetNic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => n.Name.Equals(alias, StringComparison.OrdinalIgnoreCase));
+            if (targetNic != null)
+            {
+                targetGuid = targetNic.Id;
+                targetDns = targetNic.GetIPProperties().DnsAddresses
+                    .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
+                    .Select(a => a.ToString())
+                    .Distinct()
+                    .ToArray();
+            }
+        }
+        catch { }
+
         // Save backup once before overriding non-Xbox DNS
-        SaveBackupIfNeeded(alias, currentDns);
+        SaveBackupIfNeeded(alias, targetDns);
 
         var build = Environment.OSVersion.Version.Build;
         var escapedAlias = alias.Replace("'", "''");
-        var escapedGuid = detectedGuid.Replace("'", "''");
+        var escapedGuid = targetGuid.Replace("'", "''");
 
         if (build < 22000)
         {
@@ -375,8 +392,17 @@ Write-Output 'DOH_OK'
         if (string.IsNullOrWhiteSpace(alias))
             return (false, "Не найден сетевой адаптер для восстановления.");
 
+        var targetGuid = alias.Equals(detectedName, StringComparison.OrdinalIgnoreCase) ? detectedGuid : "";
+        try
+        {
+            var targetNic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => n.Name.Equals(alias, StringComparison.OrdinalIgnoreCase));
+            if (targetNic != null) targetGuid = targetNic.Id;
+        }
+        catch { }
+
         var escapedAlias = alias.Replace("'", "''");
-        var escapedGuid = detectedGuid.Replace("'", "''");
+        var escapedGuid = targetGuid.Replace("'", "''");
 
         string setCmd;
         string desc;
@@ -422,14 +448,14 @@ Write-Output 'RESTORED'
     {
         try
         {
-            var packet = BuildDnsQuery(domain, qtype);
+            var (packet, txid) = BuildDnsQuery(domain, qtype);
             var b64 = Convert.ToBase64String(packet).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{dohUrl}?dns={b64}");
             req.Headers.Accept.ParseAdd("application/dns-message");
             using var resp = await DohClient.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return new List<string>();
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            return ParseDnsResponse(bytes, qtype);
+            return ParseDnsResponse(bytes, qtype, txid);
         }
         catch { return new List<string>(); }
     }
@@ -438,14 +464,14 @@ Write-Output 'RESTORED'
     {
         try
         {
-            var query = BuildDnsQuery(domain, qtype);
+            var (query, txid) = BuildDnsQuery(domain, qtype);
             using var udp = new UdpClient(AddressFamily.InterNetwork);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs);
             var endpoint = new IPEndPoint(IPAddress.Parse(serverIp), 53);
             await udp.SendAsync(query, query.Length, endpoint);
             var recv = await udp.ReceiveAsync(cts.Token);
-            return ParseDnsResponse(recv.Buffer, qtype);
+            return ParseDnsResponse(recv.Buffer, qtype, txid);
         }
         catch { return new List<string>(); }
     }
@@ -462,13 +488,18 @@ Write-Output 'RESTORED'
         catch { return ""; }
     }
 
-    private static byte[] BuildDnsQuery(string domain, ushort qtype)
+    private static (byte[] Packet, ushort TxId) BuildDnsQuery(string domain, ushort qtype)
     {
+        var txBytes = new byte[2];
+        RandomNumberGenerator.Fill(txBytes);
+        var txId = (ushort)((txBytes[0] << 8) | txBytes[1]);
         using var ms = new MemoryStream();
-        ms.Write(new byte[] { 0x1A, 0x2B, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
-        foreach (var label in domain.Trim('.').Split('.'))
+        ms.Write(txBytes, 0, 2);
+        ms.Write(new byte[] { 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        foreach (var label in domain.Trim('.').Split('.', StringSplitOptions.RemoveEmptyEntries))
         {
             var b = Encoding.ASCII.GetBytes(label);
+            if (b.Length is < 1 or > 63) throw new ArgumentException($"Некорректная метка DNS: {label}");
             ms.WriteByte((byte)b.Length);
             ms.Write(b, 0, b.Length);
         }
@@ -476,15 +507,17 @@ Write-Output 'RESTORED'
         ms.WriteByte((byte)(qtype >> 8));
         ms.WriteByte((byte)(qtype & 0xFF));
         ms.Write(new byte[] { 0x00, 0x01 }); // IN
-        return ms.ToArray();
+        return (ms.ToArray(), txId);
     }
 
-    private static List<string> ParseDnsResponse(byte[] buf, ushort wantedType)
+    private static List<string> ParseDnsResponse(byte[] buf, ushort wantedType, ushort expectedTxId)
     {
         var results = new List<string>();
         if (buf.Length < 12) return results;
-        int anCount = (buf[6] << 8) | buf[7];
+        var respTxId = (ushort)((buf[0] << 8) | buf[1]);
+        if (respTxId != expectedTxId) return results;
         int qdCount = (buf[4] << 8) | buf[5];
+        int anCount = (buf[6] << 8) | buf[7];
         int pos = 12;
 
         for (int q = 0; q < qdCount; q++)
@@ -501,7 +534,7 @@ Write-Output 'RESTORED'
             int rtype = (buf[pos] << 8) | buf[pos + 1];
             int rdlen = (buf[pos + 8] << 8) | buf[pos + 9];
             pos += 10;
-            if (pos + rdlen > buf.Length) break;
+            if (rdlen < 0 || pos + rdlen > buf.Length) break;
 
             if (rtype == wantedType)
             {
@@ -511,9 +544,17 @@ Write-Output 'RESTORED'
                 }
                 else if (wantedType == 16 && rdlen >= 2)
                 {
-                    int txtLen = buf[pos];
-                    if (1 + txtLen <= rdlen)
-                        results.Add(Encoding.UTF8.GetString(buf, pos + 1, txtLen));
+                    var sb = new StringBuilder();
+                    int off = pos;
+                    int end = pos + rdlen;
+                    while (off < end)
+                    {
+                        int chunkLen = buf[off++];
+                        if (off + chunkLen > end) break;
+                        sb.Append(Encoding.UTF8.GetString(buf, off, chunkLen));
+                        off += chunkLen;
+                    }
+                    if (sb.Length > 0) results.Add(sb.ToString());
                 }
             }
             pos += rdlen;
@@ -524,11 +565,12 @@ Write-Output 'RESTORED'
     private static int SkipDnsName(byte[] buf, int pos)
     {
         int guard = 0;
-        while (pos < buf.Length && guard++ < 64)
+        while (pos >= 0 && pos < buf.Length && guard++ < 64)
         {
             byte len = buf[pos];
             if (len == 0) return pos + 1;
-            if ((len & 0xC0) == 0xC0) return pos + 2;
+            if ((len & 0xC0) == 0xC0) return pos + 2 <= buf.Length ? pos + 2 : buf.Length;
+            if ((len & 0xC0) != 0) return buf.Length;
             pos += 1 + len;
         }
         return buf.Length;
@@ -551,7 +593,8 @@ Write-Output 'RESTORED'
             var wasAuto = false;
             try
             {
-                var nic = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.Name == alias);
+                var nic = NetworkInterface.GetAllNetworkInterfaces()
+                    .FirstOrDefault(n => n.Name.Equals(alias, StringComparison.OrdinalIgnoreCase));
                 if (nic != null)
                 {
                     using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{nic.Id}");
@@ -569,7 +612,7 @@ Write-Output 'RESTORED'
                 PreviousServers = wasAuto ? Array.Empty<string>() : currentDns,
                 SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
             };
-            File.WriteAllText(BackupFilePath, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            FileIo.WriteAllTextAtomic(BackupFilePath, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
         }
         catch { }
     }
@@ -587,23 +630,11 @@ Write-Output 'RESTORED'
     private static async Task<(bool Ok, string StdOut, string StdErr)> RunPowerShellEncodedAsync(string script, CancellationToken ct)
     {
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        var psi = new ProcessStartInfo("powershell.exe")
-        {
-            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        using var proc = Process.Start(psi);
-        if (proc == null) return (false, "", "Не удалось запустить powershell.exe");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
-        await proc.WaitForExitAsync(ct);
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-        return (proc.ExitCode == 0, stdout.Trim(), stderr.Trim());
+        var res = await ProcessRunner.RunAsync(
+            "powershell.exe",
+            new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded },
+            timeoutMs: 25000,
+            ct: ct);
+        return (res.ExitCode == 0 && !res.TimedOut, res.StdOut, res.TimedOut ? "таймаут PowerShell" : res.StdErr);
     }
 }
