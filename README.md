@@ -1,0 +1,44 @@
+# ZapretHub v1.5.1
+
+Лёгкое автономное нативное приложение (**Windows 10/11 x64**, `.NET 10 WPF`, без Electron и сторонних NuGet-зависимостей) для обхода DPI/ТСПУ, DNS-перехвата и региональных ограничений в один клик.
+
+> **📖 [Подробное руководство по настройке со скриншотами всех вкладок («Расширенный» режим)](docs/GUIDE.md)**
+
+<p align="center">
+  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.1 — Простой режим" width="320" />
+</p>
+
+## Возможности
+- **Простой режим (по умолчанию):** одна большая кнопка **«ВКЛЮЧИТЬ»** автоматически:
+  - применяет Golden Profile для `zapret2` (`general (EXP)`, `IPSet=none`, `GameFilter=udp`, списки игр и стриминга, исключения Bungie/Marathon);
+  - проверяет и включает зашифрованный **Xbox-DNS DoH** (`111.88.96.54 / 111.88.96.55`, `https://xbox-dns.ru/dns-query`) против подмены UDP/53;
+  - запускает **Kick Smart Split-PAC** (через встроенный официальный `psiphon3.exe` с `SkipProxySettings=1`) — открывает стримы `slots/casino` и записи VOD на `kick.com`, при этом видеопоток `1080p60` (`stream.kick.com`, `*.live-video.net`), YouTube 4K, Twitch, Discord и все игры идут **напрямую** на полной скорости;
+  - проверяет статус в 3 понятных категориях (*Видео и стримы*, *Онлайн-игры*, *Веб-сайты и сервисы*) и показывает авто-баннер при проблемах с обнаруженными играми.
+- **Автоперепривязка служб при переносе папки:** если перенести `ZapretHub-Portable` в другую директорию, при старте с правами администратора службы `zapret` и драйвер ядра `WinDivert` автоматически пересоздаются на новый путь.
+- **Расширенный режим (8 вкладок):**
+  - *Обзор*, *Стратегии и тесты* (`general*.bat`, история отчётов, запуск `test zapret.ps1`);
+  - *Настройки zapret* (`IPSet loaded/any/none`, проверка CIDR, `GameFilter`, `YouTube WS`, фейк-пакеты, автообновление ядра `zapret2` с SHA-256 и оффлайн `.zip`);
+  - *Списки и игры* (редактор hostlist/ipset, автопоиск и исправление пересечений, бэкапы);
+  - *Мои игры* (автосканирование Steam/Epic/EA/Roblox/Marathon/BF6/Fortnite, проверка портов и DNS, исправление в 1 клик);
+  - *Диагностика* (живой тест с детектором **FREEZE 16–20 КБ**, сканер системных конфликтов, проверка DNS/DoH и откат);
+  - *Гибрид / VPN* (Cloudflare WARP Proxy/DoH/MASQUE `h2-only`, обнаружение AmneziaVPN/OpenVPN, Split-Proxy `sing-box` с DPAPI-шифрованием URI);
+  - *Спасение (Tor)* (автокаскад восстановления, встроенный Tor с Snowflake/obfs4/meek/webtunnel, Kick Smart Split-PAC, Psiphon, opt-in подписки, оффлайн-справочник).
+- **Резервное расширение:** в [`extensions/kick-bypass/`](extensions/kick-bypass/) лежит лёгкое открытое MV3-расширение (без сторонних серверов и обфускации) для прямых эфиров Kick без Psiphon. При включённом ZapretHub v1.5.1 его установка не требуется.
+
+## Готовая сборка
+Скачайте `ZapretHub-Portable.zip` из раздела **Releases** (включает self-contained `.NET 10`, `zapret2`, `Tor Expert Bundle + lyrebird`, официальный `psiphon3.exe` и `extensions/kick-bypass/`).
+
+## Сборка из исходников
+```powershell
+dotnet publish src\ZapretHub\ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+```
+Для работы без встраивания runtime можно собрать framework-dependent `.exe`:
+```powershell
+dotnet build src\ZapretHub\ZapretHub.csproj -c Release
+```
+
+## Сторонние компоненты
+В портативной сборке используются официальные сторонние проекты (не включены в историю Git):
+- [zapret](https://github.com/bol-van/zapret) / [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) и `WinDivert`
+- [Tor Expert Bundle](https://www.torproject.org/download/tor/)
+- [Psiphon 3](https://psiphon.ca/)

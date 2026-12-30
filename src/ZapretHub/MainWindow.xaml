@@ -1,0 +1,848 @@
+<Window x:Class="ZapretHub.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ZapretHub"
+        Icon="pack://application:,,,/Assets/ZapretHub.ico"
+        Width="460" Height="690" MinWidth="450" MinHeight="670"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}">
+  <Grid>
+    <!-- ==================== SIMPLE MODE (DEFAULT) ==================== -->
+    <Grid x:Name="SimpleRoot" Background="{StaticResource BgBrush}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <!-- Simple Header -->
+      <DockPanel Grid.Row="0" Margin="20,12,20,4">
+        <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="⚙ Расширенный" Padding="11,5" FontSize="12" Click="BtnToggleAdvanced_Click"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Image Source="pack://application:,,,/Assets/ZapretHub.ico" Width="26" Height="26" Margin="0,0,9,0"/>
+          <TextBlock Text="ZapretHub" FontSize="19" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+        </StackPanel>
+      </DockPanel>
+
+      <!-- Simple Center Body (fits completely with zero scrollbar even with game banner) -->
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,8">
+        <StackPanel VerticalAlignment="Center">
+          <!-- Giant Power Button (3px inset inside Grid so outer stroke never clips) -->
+          <Grid Width="160" Height="160" HorizontalAlignment="Center" Margin="0,2,0,8">
+            <Ellipse x:Name="PowerGlowRing" Width="154" Height="154" Fill="#162033" Stroke="#334155" StrokeThickness="2.5"/>
+            <Button x:Name="BtnSimplePower" Width="132" Height="132" Cursor="Hand" Click="BtnSimplePower_Click" BorderThickness="0" Background="Transparent">
+              <Button.Template>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="pbd" Width="132" Height="132" CornerRadius="66" Background="#1B2538" BorderBrush="#475569" BorderThickness="2">
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                      <TextBlock Text="⏻" FontSize="36" Foreground="White" HorizontalAlignment="Center" Margin="0,-3,0,2"/>
+                      <ContentPresenter HorizontalAlignment="Center"/>
+                    </StackPanel>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="pbd" Property="Background" Value="#24314A"/>
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                      <Setter TargetName="pbd" Property="RenderTransform">
+                        <Setter.Value>
+                          <ScaleTransform ScaleX="0.96" ScaleY="0.96" CenterX="66" CenterY="66"/>
+                        </Setter.Value>
+                      </Setter>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Button.Template>
+              <TextBlock x:Name="TxtSimplePowerLabel" Text="ВКЛЮЧИТЬ" FontSize="14.5" FontWeight="Bold" Foreground="White"/>
+            </Button>
+          </Grid>
+
+          <!-- Plain Generalized Status Headline -->
+          <TextBlock x:Name="TxtSimpleHeadline" Text="Защита выключена" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,2"/>
+          <TextBlock x:Name="TxtSimpleSubline" Text="Нажмите кнопку, чтобы включить свободный доступ" FontSize="12" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+          <!-- 3 Generalized Status Cards -->
+          <Border Style="{StaticResource CardStyle}" Padding="13,7" Margin="0,0,0,6">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="DotMedia" Width="9" Height="9" Fill="#64748B" Margin="0,0,7,0"/>
+                <TextBlock x:Name="TxtStatusMedia" Text="Проверка..." FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="🎬  Видео и стримы" FontSize="13.5" FontWeight="SemiBold"/>
+                <TextBlock Text="4K видео, трансляции, голос и мессенджеры" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+
+          <Border Style="{StaticResource CardStyle}" Padding="13,7" Margin="0,0,0,6">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="DotGames" Width="9" Height="9" Fill="#64748B" Margin="0,0,7,0"/>
+                <TextBlock x:Name="TxtStatusGames" Text="Проверка..." FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="🎮  Онлайн-игры" FontSize="13.5" FontWeight="SemiBold"/>
+                <TextBlock Text="Игровые серверы, защита входа и лаунчеры" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+
+          <Border Style="{StaticResource CardStyle}" Padding="13,7" Margin="0,0,0,10">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="DotSites" Width="9" Height="9" Fill="#64748B" Margin="0,0,7,0"/>
+                <TextBlock x:Name="TxtStatusSites" Text="Проверка..." FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="🌐  Веб-сайты и сервисы" FontSize="13.5" FontWeight="SemiBold"/>
+                <TextBlock Text="Международные ресурсы, облака и CDN" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+
+          <!-- Auto-detected Blocked Games Offer Banner -->
+          <Border x:Name="SimpleGameBanner" Style="{StaticResource CardStyle}" Background="#2B1E10" BorderBrush="#D97706" Padding="11,6" Margin="0,0,0,8" Visibility="Collapsed">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Background="#D97706" Content="Исправить" Padding="11,4" FontSize="12" Margin="8,0,0,0" Click="BtnSimpleFixGames_Click"/>
+              <TextBlock x:Name="TxtSimpleGameBanner" Text="Обнаружены игры с ограничением" FontSize="12" Foreground="#FDE68A" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+          </Border>
+
+          <!-- 2 Clean Action Buttons -->
+          <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="🛠  Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
+          <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Для стримов и сайтов с жёстким ограничением по стране (например, slots/casino)" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- Simple Footer -->
+      <Border Grid.Row="2" Padding="18,8" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Background="{StaticResource SidebarBrush}">
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="↻" Padding="8,2" FontSize="12" Click="BtnSimpleRefresh_Click" Margin="8,0,0,0"/>
+          <TextBlock x:Name="TxtSimpleFooter" Text="Готово" FontSize="11.5" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </Border>
+    </Grid>
+
+    <!-- ==================== ADVANCED MODE (FULL CONTROL) ==================== -->
+    <Grid x:Name="AdvancedRoot" Visibility="Collapsed">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="260"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+
+    <!-- SIDEBAR -->
+    <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Margin="18,18,18,16">
+          <StackPanel Orientation="Horizontal">
+            <Image Source="pack://application:,,,/Assets/ZapretHub.ico" Width="26" Height="26" Margin="0,0,9,0" VerticalAlignment="Center"/>
+            <Ellipse x:Name="LogoDot" Width="8" Height="8" Fill="{StaticResource SuccessBrush}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+            <TextBlock Text="ZapretHub" FontSize="19" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+          </StackPanel>
+          <TextBlock Text="Управление обходом блокировок" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0"/>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
+          <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
+          <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.1 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+        </StackPanel>
+
+        <StackPanel Margin="0,4,0,0">
+          <RadioButton x:Name="NavOverview" Style="{StaticResource NavBtn}" Content="🏠  Обзор" IsChecked="True" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavStrategies" Style="{StaticResource NavBtn}" Content="⚡  Стратегии и тесты" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavSettings" Style="{StaticResource NavBtn}" Content="🎛  Настройки zapret" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavLists" Style="{StaticResource NavBtn}" Content="📄  Списки и игры" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavGames" Style="{StaticResource NavBtn}" Content="🎮  Мои игры" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavDiagnostics" Style="{StaticResource NavBtn}" Content="🩺  Диагностика" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavHybrid" Style="{StaticResource NavBtn}" Content="🌐  Гибрид / VPN" Checked="Nav_Checked"/>
+          <RadioButton x:Name="NavRescue" Style="{StaticResource NavBtn}" Content="🆘  Спасение (Tor)" Checked="Nav_Checked"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- MAIN CONTENT -->
+    <Grid Grid.Column="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <!-- HEADER -->
+      <Border Grid.Row="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="20,12">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <Border x:Name="AdminBadge" Background="#2B1D24" BorderBrush="#9F1239" BorderThickness="1" CornerRadius="6" Padding="10,4" Margin="0,0,8,0">
+              <TextBlock x:Name="TxtAdminBadge" Text="Обычные права" FontSize="12" Foreground="#FDA4AF"/>
+            </Border>
+            <Button x:Name="BtnElevate" Style="{StaticResource PrimaryBtn}" Content="От имени админа" Padding="12,5" FontSize="12" Margin="0,0,8,0" Click="BtnElevate_Click"/>
+            <Button Style="{StaticResource SecondaryBtn}" Content="← Простой вид" Padding="12,5" FontSize="12" Margin="0,0,8,0" Click="BtnToggleSimple_Click"/>
+            <Button Style="{StaticResource SecondaryBtn}" Content="↻ Обновить" Padding="12,5" FontSize="12" Click="BtnRefresh_Click"/>
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="TxtHeaderTitle" Text="Обзор системы" FontSize="18" FontWeight="SemiBold"/>
+            <TextBlock x:Name="TxtHeaderSub" Text="Путь zapret: загрузка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <!-- PAGES -->
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="20,16">
+        <Grid>
+
+          <!-- PAGE 1: OVERVIEW -->
+          <StackPanel x:Name="PageOverview">
+            <!-- Mode Switcher Card -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Режим работы" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <UniformGrid Columns="4" Margin="0,0,0,8">
+                  <Button x:Name="BtnModeOff" Style="{StaticResource SecondaryBtn}" Content="⏹ Выключено" Margin="0,0,6,0" Padding="10,12" Click="BtnModeOff_Click"/>
+                  <Button x:Name="BtnModeZapret" Style="{StaticResource SuccessBtn}" Content="🛡 Только zapret2" Margin="3,0,3,0" Padding="10,12" Click="BtnModeZapret_Click"/>
+                  <Button x:Name="BtnModeHybrid" Style="{StaticResource PrimaryBtn}" Background="{StaticResource HybridBrush}" Content="⚡ Гибрид (DPI + Proxy)" Margin="3,0,3,0" Padding="10,12" Click="BtnModeHybrid_Click"/>
+                  <Button x:Name="BtnModeVpn" Style="{StaticResource PrimaryBtn}" Background="#0284C7" Content="🌍 Полный VPN" Margin="6,0,0,0" Padding="10,12" Click="BtnModeVpn_Click"/>
+                </UniformGrid>
+                <TextBlock x:Name="TxtModeHint" Text="Рекомендуется «Только zapret2» для минимального пинга в играх и «Гибрид» / «Полный VPN» для IP-банов и геоблоков." FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Status Grid -->
+            <UniformGrid Columns="4" Margin="0,0,0,4">
+              <Border Style="{StaticResource CardStyle}" Margin="0,0,8,12">
+                <StackPanel>
+                  <TextBlock Text="Служба zapret" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock x:Name="TxtSvcState" Text="—" FontSize="18" FontWeight="Bold" Margin="0,4,0,2"/>
+                  <TextBlock x:Name="TxtWinwsPid" Text="winws2: —" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource CardStyle}" Margin="4,0,4,12">
+                <StackPanel>
+                  <TextBlock Text="Активная стратегия" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock x:Name="TxtStrategyName" Text="—" FontSize="15.5" FontWeight="Bold" Margin="0,6,0,2" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="TxtWinDivert" Text="WinDivert: —" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource CardStyle}" Margin="4,0,4,12">
+                <StackPanel>
+                  <TextBlock Text="IPSet / GameFilter" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock x:Name="TxtIpsetStat" Text="—" FontSize="16" FontWeight="Bold" Margin="0,4,0,2"/>
+                  <TextBlock x:Name="TxtGfStat" Text="GameFilter: —" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource CardStyle}" Margin="8,0,0,12">
+                <StackPanel>
+                  <TextBlock Text="VPN / Split-прокси" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock x:Name="TxtVpnStat" Text="—" FontSize="15.5" FontWeight="Bold" Margin="0,4,0,2"/>
+                  <TextBlock x:Name="TxtProxyStat" Text="Split-прокси: выкл." FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+
+            <!-- Quick Actions -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Быстрые действия" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <WrapPanel>
+                  <Button Style="{StaticResource SuccessBtn}" Content="▶ Запустить службу" Margin="0,0,8,8" Click="BtnSvcStart_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="⏸ Остановить службу" Margin="0,0,8,8" Click="BtnSvcStop_Click"/>
+                  <Button Style="{StaticResource PrimaryBtn}" Content="🔁 Переустановить с текущей стратегией" Margin="0,0,8,8" Click="BtnSvcReinstallCurrent_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="🩺 Быстрая проверка сети" Margin="0,0,8,8" Click="BtnQuickProbe_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="⬇ Обновить zapret2 / IPSet" Margin="0,0,8,8" Click="BtnGoToUpdates_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="📂 Открыть папку zapret" Margin="0,0,8,8" Click="BtnOpenZapretDir_Click"/>
+                  <Button Style="{StaticResource DangerBtn}" Content="🗑 Удалить службы zapret" Margin="0,0,8,8" Click="BtnSvcRemove_Click"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Live Quick Probe Summary -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                  <TextBlock x:Name="TxtQuickProbeSummary" DockPanel.Dock="Right" Text="Ещё не запускалась" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock Text="Живой статус ключевых ресурсов" FontSize="14.5" FontWeight="SemiBold"/>
+                </DockPanel>
+                <DataGrid x:Name="GridOverviewProbe" MaxHeight="240">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Ресурс" Binding="{Binding Key}" Width="160"/>
+                    <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="130"/>
+                    <DataGridTextColumn Header="Код" Binding="{Binding HttpCode}" Width="60"/>
+                    <DataGridTextColumn Header="Скачано" Binding="{Binding BytesText}" Width="90"/>
+                    <DataGridTextColumn Header="Время" Binding="{Binding LatencyText}" Width="85"/>
+                    <DataGridTextColumn Header="Детали" Binding="{Binding Detail}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+
+            <!-- Folder Path Setting -->
+            <Border Style="{StaticResource CardStyle}">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Обзор..." Margin="8,0,0,0" Click="BtnBrowseZapretDir_Click"/>
+                <TextBlock DockPanel.Dock="Left" Text="Папка zapret2:" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{StaticResource MutedBrush}"/>
+                <TextBox x:Name="TxtZapretDir" Style="{StaticResource DarkTextBox}" IsReadOnly="True"/>
+              </DockPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 2: STRATEGIES & TESTS -->
+          <StackPanel x:Name="PageStrategies" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource PrimaryBtn}" Content="Установить выбранную стратегию" Margin="0,0,8,0" Click="BtnInstallSelectedStrategy_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="🧪 Запустить тест DPI/Standard" Click="BtnRunOfficialTest_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="Доступные стратегии (*.bat)" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="GridStrategies" Height="280">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Стратегия" Binding="{Binding DisplayName}" Width="220"/>
+                    <DataGridTextColumn Header="Особенности" Binding="{Binding Notes}" Width="200"/>
+                    <DataGridTextColumn Header="Профиль Youtube" Binding="{Binding YoutubeSummary}" Width="210"/>
+                    <DataGridTextColumn Header="GameFilter UDP" Binding="{Binding GameUdpSummary}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SuccessBtn}" Content="Применить победителя отчёта" Click="BtnApplyReportWinner_Click"/>
+                  <TextBlock Text="История отчётов (utils\test results)" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="GridReports" Height="130" SelectionChanged="GridReports_SelectionChanged" Margin="0,0,0,10">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Файл" Binding="{Binding FileName}" Width="250"/>
+                    <DataGridTextColumn Header="Тип" Binding="{Binding TestType}" Width="80"/>
+                    <DataGridTextColumn Header="IPSet" Binding="{Binding IpsetMode}" Width="80"/>
+                    <DataGridTextColumn Header="Победитель" Binding="{Binding BestStrategy}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Text="Сводка выбранного отчёта:" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                <DataGrid x:Name="GridReportAnalytics" Height="160">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Стратегия" Binding="{Binding Strategy}" Width="260"/>
+                    <DataGridTextColumn Header="OK" Binding="{Binding Ok}" Width="70"/>
+                    <DataGridTextColumn Header="FAIL / ERR" Binding="{Binding Fail}" Width="90"/>
+                    <DataGridTextColumn Header="BLOCKED / PingFail" Binding="{Binding Blocked}" Width="140"/>
+                    <DataGridTextColumn Header="Доп." Binding="{Binding Extra}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 3: ZAPRET SETTINGS -->
+          <StackPanel x:Name="PageSettings" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="IPSet Filter (охват IP-адресов)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <TextBlock x:Name="TxtIpsetDetails" Text="—" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10"/>
+                <WrapPanel Margin="0,0,0,10">
+                  <Button Style="{StaticResource SuccessBtn}" Content="Режим loaded (список подсетей)" Margin="0,0,8,6" Click="BtnIpsetLoaded_Click"/>
+                  <Button Style="{StaticResource PrimaryBtn}" Background="{StaticResource HybridBrush}" Content="Режим any (все внешние IP)" Margin="0,0,8,6" Click="BtnIpsetAny_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Режим none (только домены)" Margin="0,0,8,6" Click="BtnIpsetNone_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Проверить целостность CIDR" Margin="0,0,8,6" Click="BtnValidateIpset_Click"/>
+                </WrapPanel>
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Проверить IP" Margin="8,0,0,0" Click="BtnCheckIpInIpset_Click"/>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="+ Добавить CIDR" Margin="8,0,0,0" Click="BtnAddCidr_Click"/>
+                  <TextBox x:Name="TxtIpLookup" Style="{StaticResource DarkTextBox}" Text="128.116.21.3"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtIpLookupResult" Text="" FontSize="12.5" Foreground="{StaticResource VpnBrush}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="GameFilter (игровые TCP/UDP порты)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="160"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Grid.Column="0" Text="Режим:" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                  <ComboBox x:Name="CmbGameFilterMode" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkCombo}" Margin="0,0,0,8" Width="220" HorizontalAlignment="Left">
+                    <ComboBoxItem Content="all"/>
+                    <ComboBoxItem Content="tcp"/>
+                    <ComboBoxItem Content="udp"/>
+                    <ComboBoxItem Content="disabled"/>
+                  </ComboBox>
+                  <TextBlock Grid.Row="1" Grid.Column="0" Text="TCP порты:" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                  <TextBox x:Name="TxtGfTcp" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkTextBox}" Margin="0,0,0,8"/>
+                  <TextBlock Grid.Row="2" Grid.Column="0" Text="UDP порты:" VerticalAlignment="Center"/>
+                  <TextBox x:Name="TxtGfUdp" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkTextBox}"/>
+                </Grid>
+                <Button Style="{StaticResource PrimaryBtn}" Content="Сохранить GameFilter" HorizontalAlignment="Left" Margin="0,12,0,0" Click="BtnSaveGameFilter_Click"/>
+                <TextBlock Text="Рекомендуется udp — покрывает игровые UDP-порты и не ломает Marathon / Bungie. При правах админа изменения применяются автоматически." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="YouTube WS и активные фейк-пакеты" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <WrapPanel Margin="0,0,0,10">
+                  <TextBlock Text="YouTube WS:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <ComboBox x:Name="CmbYoutubeWs" Style="{StaticResource DarkCombo}" Width="180" Margin="0,0,10,0">
+                    <ComboBoxItem Content="ws-disorder"/>
+                    <ComboBoxItem Content="ws-disorder2"/>
+                    <ComboBoxItem Content="ws-fake"/>
+                    <ComboBoxItem Content="disabled"/>
+                  </ComboBox>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Сохранить YouTube WS" Click="BtnSaveYoutubeWs_Click"/>
+                </WrapPanel>
+                <Grid Margin="0,4,0,8">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="170"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Grid.Column="0" Text="ACTIVE_DISCORD_UDP:" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                  <ComboBox x:Name="CmbFakeDiscord" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkCombo}" DisplayMemberPath="BaseName" Margin="0,0,8,8"/>
+                  <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource SecondaryBtn}" Content="Применить" Margin="0,0,0,8" Click="BtnApplyDiscordFake_Click"/>
+                  <TextBlock Grid.Row="1" Grid.Column="0" Text="ACTIVE_GAME_UDP:" VerticalAlignment="Center"/>
+                  <ComboBox x:Name="CmbFakeGame" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkCombo}" DisplayMemberPath="BaseName" Margin="0,0,8,0"/>
+                  <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryBtn}" Content="Применить" Click="BtnApplyGameFake_Click"/>
+                </Grid>
+                <WrapPanel Margin="0,6,0,0">
+                  <CheckBox x:Name="ChkZapretAutoUpdate" Content="Флаг check_updates.enabled (в service.bat)" VerticalAlignment="Center" Margin="0,0,18,0" Click="ChkZapretAutoUpdate_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Включить TCP Timestamps" Click="BtnEnableTimestamps_Click"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Автообновление ядра zapret2 и списков IPSet" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <TextBlock x:Name="TxtUpdateVersionInfo" Text="Локальная версия: — • Последняя на GitHub: не проверялась" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10"/>
+                <WrapPanel Margin="0,0,0,10">
+                  <CheckBox x:Name="ChkHubAutoCheck" Content="Проверять обновления при запуске" Margin="0,0,18,6" Click="ChkHubUpdateOpts_Click"/>
+                  <CheckBox x:Name="ChkHubAutoInstall" Content="Автообновлять ядро (если запущено от админа)" Margin="0,0,0,6" Click="ChkHubUpdateOpts_Click"/>
+                </WrapPanel>
+                <WrapPanel>
+                  <Button x:Name="BtnCheckUpdates" Style="{StaticResource PrimaryBtn}" Content="🔎 Проверить обновления" Margin="0,0,8,6" Click="BtnCheckUpdates_Click"/>
+                  <Button x:Name="BtnUpdateCore" Style="{StaticResource SuccessBtn}" Content="⬇ Обновить ядро zapret2 (SHA-256)" Margin="0,0,8,6" Click="BtnUpdateCore_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="💿 Обновить из .zip (оффлайн)" Margin="0,0,8,6" Click="BtnUpdateOfflineZip_Click"/>
+                  <Button x:Name="BtnUpdateIpsetOnline" Style="{StaticResource SecondaryBtn}" Content="🌐 Обновить ipset-all.txt (сохранив свои CIDR)" Margin="0,0,8,6" Click="BtnUpdateIpsetOnline_Click"/>
+                </WrapPanel>
+                <TextBlock x:Name="TxtUpdateStatus" Text="Пользовательские списки, GameFilter, YouTube WS, targets.txt и активные фейки при обновлении сохраняются с бэкапом." FontSize="12" Foreground="{StaticResource VpnBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 4: LISTS & GAMES -->
+          <StackPanel x:Name="PageLists" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Content="+ Добавить домен" Margin="8,0,0,0" Click="BtnQuickAddDomain_Click"/>
+                  <TextBlock DockPanel.Dock="Left" Text="Быстрое добавление в list-general-user.txt:" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                  <TextBox x:Name="TxtQuickDomain" Style="{StaticResource DarkTextBox}" Text="example.com"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+
+            <Border x:Name="OverlapBanner" Style="{StaticResource CardStyle}" Background="#291D12" BorderBrush="#B45309" Visibility="Collapsed">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Background="#D97706" Content="Исправить конфликты" Click="BtnFixOverlaps_Click"/>
+                <TextBlock x:Name="TxtOverlapBanner" Text="Найдены пересечения списков" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              </DockPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource SecondaryBtn}" Content="↻ Перечитать" Margin="0,0,8,0" Click="BtnReloadListFile_Click"/>
+                    <Button Style="{StaticResource SuccessBtn}" Content="💾 Сохранить файл" Click="BtnSaveListFile_Click"/>
+                  </StackPanel>
+                  <ComboBox x:Name="CmbListFile" Style="{StaticResource DarkCombo}" Width="280" HorizontalAlignment="Left" SelectionChanged="CmbListFile_SelectionChanged"/>
+                </DockPanel>
+                <TextBox x:Name="TxtListEditor" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="12.5"
+                         AcceptsReturn="True" AcceptsTab="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Height="420"/>
+                <TextBlock Text="Сохраняется в UTF-8 без BOM с автоматической резервной копией в utils\backup-zaphub\." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE: MY GAMES (AUTO-DISCOVERY & FIX) -->
+          <StackPanel x:Name="PageGames" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="BtnScanGames" Style="{StaticResource PrimaryBtn}" Content="🔍 Найти и проверить игры" Margin="0,0,8,0" Click="BtnScanGames_Click"/>
+                    <Button Style="{StaticResource SuccessBtn}" Content="🔧 Исправить выбранную" Margin="0,0,8,0" Click="BtnFixSelectedGame_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="✨ Исправить все проблемные" Click="BtnFixAllGames_Click"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock Text="Автопоиск игр на компьютере" FontSize="14.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="TxtGamesSummary" Text="Steam (все диски), Epic Games, EA App, Riot, Battle.net, Roblox, Battlestate" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                  </StackPanel>
+                </DockPanel>
+                <DataGrid x:Name="GridGames" Height="340" SelectionChanged="GridGames_SelectionChanged">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Лаунчер" Binding="{Binding Launcher}" Width="120"/>
+                    <DataGridTextColumn Header="Игра / Клиент" Binding="{Binding Name}" Width="190"/>
+                    <DataGridTextColumn Header="Статус" Binding="{Binding StatusText}" Width="140"/>
+                    <DataGridTextColumn Header="Античит" Binding="{Binding AntiCheat}" Width="120"/>
+                    <DataGridTextColumn Header="Покрытие" Binding="{Binding CoverageText}" Width="140"/>
+                    <DataGridTextColumn Header="Диагноз" Binding="{Binding Diagnosis}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource PrimaryBtn}" Content="🔒 Xbox-DNS DoH" Margin="0,0,8,0" Click="BtnEnableXboxDoh_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="🆘 Открыть резервный канал" Click="BtnOpenRescueFromGames_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="Детали выбранной игры и план исправления" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtGameDetails" Text="Выберите игру в таблице выше после сканирования." FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 5: DIAGNOSTICS -->
+          <StackPanel x:Name="PageDiagnostics" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}" Background="#101E2B" BorderBrush="#0284C7">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="BtnCheckDns" Style="{StaticResource SecondaryBtn}" Content="🔍 Проверить DNS" Margin="0,0,8,0" Click="BtnCheckDns_Click"/>
+                    <Button x:Name="BtnEnableXboxDoh" Style="{StaticResource SuccessBtn}" Content="🔒 Включить Xbox-DNS DoH" Margin="0,0,8,0" Click="BtnEnableXboxDoh_Click"/>
+                    <Button x:Name="BtnRestoreDns" Style="{StaticResource SecondaryBtn}" Content="↩ Откатить DNS" Click="BtnRestoreDns_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="Защищённый DNS (Xbox-DNS DoH)" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtDnsHealthSummary" Text="DNS ещё не проверялся." FontSize="12.5" Foreground="{StaticResource VpnBrush}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="TxtDnsHealthDetail" Text="Проверяет прозрачный перехват UDP/53 провайдером и маршрут входа Bungie (www6.signon2.deadorbit.net)." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Content="Запустить живую проверку (TCP 16–20КБ)" Click="BtnRunFullProbe_Click"/>
+                  <TextBlock Text="Проверка доступности всех целей (GET до 64 КБ)" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="GridDiagProbe" Height="270">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Ресурс" Binding="{Binding Key}" Width="125"/>
+                    <DataGridTextColumn Header="URL" Binding="{Binding Target}" Width="185"/>
+                    <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="110"/>
+                    <DataGridTextColumn Header="Код" Binding="{Binding HttpCode}" Width="48"/>
+                    <DataGridTextColumn Header="Байт" Binding="{Binding BytesText}" Width="72"/>
+                    <DataGridTextColumn Header="Время" Binding="{Binding LatencyText}" Width="68"/>
+                    <DataGridTextColumn Header="Диагноз" Binding="{Binding Detail}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Пересканировать конфликты" Click="BtnScanConflicts_Click"/>
+                  <TextBlock Text="Системные проверки и конфликты" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="GridConflicts" Height="230">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Уровень" Binding="{Binding Severity}" Width="80"/>
+                    <DataGridTextColumn Header="Компонент" Binding="{Binding Name}" Width="260"/>
+                    <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="190"/>
+                    <DataGridTextColumn Header="Рекомендация" Binding="{Binding Recommendation}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 6: HYBRID / VPN -->
+          <StackPanel x:Name="PageHybrid" Visibility="Collapsed">
+            <Border Style="{StaticResource CardStyle}" Background="#131B2E" BorderBrush="#3B4F78">
+              <StackPanel>
+                <TextBlock Text="Как работает гибридный режим" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                <TextBlock Text="zapret2 обходит DPI с минимальным пингом (игры, YouTube, Discord, Cloudflare). Для IP-банов и геоблоков без конфликтов с WinDivert можно одновременно запустить Cloudflare One (WARP) в режиме proxy (SOCKS5 127.0.0.1:40000, MASQUE HTTP/2) или doh (только зашифрованный DNS), либо свой VLESS/SOCKS5 через sing-box.exe. При переходе в «Полный VPN» служба zapret2 автоматически останавливается." FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Cloudflare One Client (WARP) coexistence with zapret2 -->
+            <Border Style="{StaticResource CardStyle}" Background="#101E2B" BorderBrush="#0284C7">
+              <StackPanel>
+                <TextBlock Text="Cloudflare One Client (WARP) совместно с zapret2" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                <TextBlock x:Name="TxtWarpCoexistInfo" Text="Режим WARP: — • Протокол: — • MASQUE: —" FontSize="12" Foreground="{StaticResource VpnBrush}" Margin="0,0,0,10"/>
+                <WrapPanel Margin="0,0,0,10">
+                  <TextBlock Text="Режим:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <ComboBox x:Name="CmbWarpMode" Style="{StaticResource DarkCombo}" Width="125" Margin="0,0,12,0">
+                    <ComboBoxItem Content="proxy"/>
+                    <ComboBoxItem Content="doh"/>
+                    <ComboBoxItem Content="dot"/>
+                    <ComboBoxItem Content="warp"/>
+                    <ComboBoxItem Content="warp+doh"/>
+                    <ComboBoxItem Content="tunnel_only"/>
+                  </ComboBox>
+                  <TextBlock Text="Протокол:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <ComboBox x:Name="CmbWarpProtocol" Style="{StaticResource DarkCombo}" Width="115" Margin="0,0,12,0">
+                    <ComboBoxItem Content="MASQUE"/>
+                    <ComboBoxItem Content="WireGuard"/>
+                  </ComboBox>
+                  <TextBlock Text="MASQUE:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <ComboBox x:Name="CmbWarpMasque" Style="{StaticResource DarkCombo}" Width="165" Margin="0,0,12,0">
+                    <ComboBoxItem Content="h3-with-h2-fallback"/>
+                    <ComboBoxItem Content="h2-only"/>
+                    <ComboBoxItem Content="h3-only"/>
+                  </ComboBox>
+                  <TextBlock Text="Порт:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <TextBox x:Name="TxtWarpProxyPort" Style="{StaticResource DarkTextBox}" Width="68" Text="40000"/>
+                </WrapPanel>
+                <WrapPanel>
+                  <Button Style="{StaticResource SuccessBtn}" Content="⚡ WARP Proxy + zapret2 (без конфликта)" Margin="0,0,8,6" Click="BtnWarpProxyCoexist_Click"/>
+                  <Button Style="{StaticResource PrimaryBtn}" Background="#0284C7" Content="🔒 WARP DoH (только DNS + zapret2)" Margin="0,0,8,6" Click="BtnWarpDohCoexist_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Применить настройки WARP" Margin="0,0,8,6" Click="BtnWarpApplySettings_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="→ Подставить WARP SOCKS5 в Split-Proxy" Margin="0,0,8,6" Click="BtnUseWarpAsUpstream_Click"/>
+                </WrapPanel>
+                <TextBlock Text="В режиме proxy WARP не создаёт системный VPN-интерфейс и не мешает zapret2/играм. Опция MASQUE h2-only использует TCP HTTP/2 вместо UDP — помогает, если провайдер режет QUIC/UDP." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="↻ Обновить VPN" Click="BtnRefreshVpn_Click"/>
+                  <TextBlock Text="Установленные VPN-клиенты (режим «Полный VPN»)" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="GridVpns" Height="130" Margin="0,0,0,10">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Клиент" Binding="{Binding DisplayName}" Width="180"/>
+                    <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="180"/>
+                    <DataGridTextColumn Header="Путь" Binding="{Binding ExePath}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+                <WrapPanel>
+                  <Button Style="{StaticResource PrimaryBtn}" Background="#0284C7" Content="WARP Full: Подключить (выкл. zapret2)" Margin="0,0,8,6" Click="BtnWarpConnect_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="WARP: Отключить" Margin="0,0,8,6" Click="BtnWarpDisconnect_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Открыть AmneziaVPN" Margin="0,0,8,6" Click="BtnLaunchAmnezia_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Открыть OpenVPN Connect" Margin="0,0,8,6" Click="BtnLaunchOpenVpn_Click"/>
+                </WrapPanel>
+                <DockPanel Margin="0,8,0,0">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Обзор..." Margin="8,0,0,0" Click="BtnBrowseCustomVpn_Click"/>
+                  <TextBlock DockPanel.Dock="Left" Text="Свой VPN (.exe):" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBox x:Name="TxtCustomVpnPath" Style="{StaticResource DarkTextBox}"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Split-Tunnel прокси (VLESS / SOCKS5 / HTTP → sing-box)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <TextBlock Text="Ключ сохраняется локально в зашифрованном виде через Windows DPAPI (%LocalAppData%\ZapretHub\secrets.dat) — не хранится в открытом тексте." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10"/>
+
+                <TextBlock Text="URI сервера (vless://... или socks5://... или http://...):" FontSize="12.5" Margin="0,0,0,4"/>
+                <PasswordBox x:Name="PwdProxyUri" Margin="0,0,0,8"/>
+
+                <DockPanel Margin="0,0,0,8">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Обзор..." Margin="8,0,0,0" Click="BtnBrowseProxyCore_Click"/>
+                  <TextBlock DockPanel.Dock="Left" Text="Путь к sing-box.exe:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBox x:Name="TxtProxyCorePath" Style="{StaticResource DarkTextBox}"/>
+                </DockPanel>
+
+                <WrapPanel Margin="0,0,0,8">
+                  <TextBlock Text="Локальный порт:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBox x:Name="TxtLocalProxyPort" Style="{StaticResource DarkTextBox}" Width="80" Text="2080" Margin="0,0,18,0"/>
+                  <CheckBox x:Name="ChkHybridSysProxy" Content="Автоматически включать системный прокси Windows в гибридном режиме" VerticalAlignment="Center"/>
+                </WrapPanel>
+
+                <TextBlock Text="Домены через прокси (IP-баны и геоблоки, по одному на строку):" FontSize="12.5" Margin="0,0,0,4"/>
+                <TextBox x:Name="TxtProxyDomains" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" AcceptsReturn="True" Height="110" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10"/>
+
+                <WrapPanel>
+                  <Button Style="{StaticResource SuccessBtn}" Content="💾 Сохранить профиль (DPAPI)" Margin="0,0,8,6" Click="BtnSaveProxyProfile_Click"/>
+                  <Button Style="{StaticResource PrimaryBtn}" Background="{StaticResource HybridBrush}" Content="⚡ Запустить гибридный прокси" Margin="0,0,8,6" Click="BtnStartHybridProxy_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="⏹ Остановить прокси" Margin="0,0,8,6" Click="BtnStopHybridProxy_Click"/>
+                  <Button Style="{StaticResource SecondaryBtn}" Content="Экспортировать sing-box JSON" Margin="0,0,8,6" Click="BtnExportSingBoxJson_Click"/>
+                </WrapPanel>
+                <TextBlock x:Name="TxtProxyFeedback" Text="" FontSize="12" Foreground="{StaticResource VpnBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- PAGE 7: RESCUE / TOR / OFFLINE -->
+          <StackPanel x:Name="PageRescue" Visibility="Collapsed">
+            <!-- Auto-Failover Cascade -->
+            <Border Style="{StaticResource CardStyle}" Background="#24141B" BorderBrush="#9F1239">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                  <Button x:Name="BtnRunCascade" DockPanel.Dock="Right" Style="{StaticResource DangerBtn}" Content="🆘 Починить интернет (Каскад)" Padding="16,9" Click="BtnRunCascade_Click"/>
+                  <StackPanel>
+                    <TextBlock Text="Аварийный каскад спасения (Auto-Failover)" FontSize="15" FontWeight="SemiBold"/>
+                    <TextBlock Text="Проверит сеть → переберёт стратегии zapret2 → IPSet any → WARP → встроенный Tor (Snowflake)." FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                  </StackPanel>
+                </DockPanel>
+                <WrapPanel Margin="0,0,0,8">
+                  <CheckBox x:Name="ChkCascadeIpsetAny" Content="Разрешить IPSet any" IsChecked="True" Margin="0,0,16,0"/>
+                  <CheckBox x:Name="ChkCascadeWarp" Content="Резерв: Cloudflare WARP" IsChecked="True" Margin="0,0,16,0"/>
+                  <CheckBox x:Name="ChkCascadeTor" Content="Резерв: Tor (Snowflake / obfs4)" IsChecked="True"/>
+                </WrapPanel>
+                <TextBox x:Name="TxtCascadeLog" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="12" IsReadOnly="True" Height="115" VerticalScrollBarVisibility="Auto" Text="Нажмите «Починить интернет», если сайты или игры перестали открываться."/>
+              </StackPanel>
+            </Border>
+
+            <!-- Built-in Tor Expert Bundle -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource SuccessBtn}" Content="▶ Запустить Tor" Margin="0,0,8,0" Click="BtnTorStart_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="⏹ Остановить" Click="BtnTorStop_Click"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock Text="Встроенный Tor + Pluggable Transports (без оплаты)" FontSize="14.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="TxtTorPathStatus" Text="Tor: проверка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                  </StackPanel>
+                </DockPanel>
+                <WrapPanel Margin="0,0,0,8">
+                  <TextBlock Text="Транспорт:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <ComboBox x:Name="CmbTorTransport" Style="{StaticResource DarkCombo}" Width="140" Margin="0,0,14,0">
+                    <ComboBoxItem Content="snowflake"/>
+                    <ComboBoxItem Content="obfs4"/>
+                    <ComboBoxItem Content="meek"/>
+                    <ComboBoxItem Content="custom"/>
+                    <ComboBoxItem Content="direct"/>
+                  </ComboBox>
+                  <TextBlock Text="SOCKS5:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <TextBox x:Name="TxtTorSocksPort" Style="{StaticResource DarkTextBox}" Width="65" Text="9050" Margin="0,0,12,0"/>
+                  <TextBlock Text="HTTP-прокси:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                  <TextBox x:Name="TxtTorHttpPort" Style="{StaticResource DarkTextBox}" Width="65" Text="9080" Margin="0,0,14,0"/>
+                  <CheckBox x:Name="ChkTorSysProxy" Content="Включить системный HTTP-прокси Windows" VerticalAlignment="Center"/>
+                </WrapPanel>
+                <ProgressBar x:Name="BarTorBootstrap" Height="8" Minimum="0" Maximum="100" Value="0" Margin="0,2,0,4" Foreground="{StaticResource SuccessBrush}" Background="{StaticResource InputBgBrush}"/>
+                <TextBlock x:Name="TxtTorStatus" Text="Остановлен" FontSize="12" Foreground="{StaticResource VpnBrush}" Margin="0,0,0,8"/>
+                <DockPanel Margin="0,0,0,4">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Встроенные мосты" Padding="8,4" FontSize="11.5" Margin="0,0,6,0" Click="BtnTorLoadBuiltinBridges_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Сохранить мосты" Padding="8,4" FontSize="11.5" Click="BtnTorSaveBridges_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="Мосты Tor (obfs4 / webtunnel / snowflake, по одному на строку):" VerticalAlignment="Center" FontSize="12"/>
+                </DockPanel>
+                <TextBox x:Name="TxtTorBridges" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="11.5" AcceptsReturn="True" Height="80" VerticalScrollBarVisibility="Auto"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Kick Geo-Bypass (Smart Split-PAC via embedded Psiphon) -->
+            <Border Style="{StaticResource CardStyle}" Background="#13221C" BorderBrush="#10B981">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource SuccessBtn}" Content="▶ Включить" Margin="0,0,8,0" Click="BtnKickStart_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="⏹ Выключить" Margin="0,0,8,0" Click="BtnKickStop_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="📂 Расширение (Live)" ToolTip="Необязательное резервное расширение только для прямых трансляций без Psiphon" Click="BtnKickOpenExt_Click"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock Text="Kick без региональных ограничений (Smart Split-PAC)" FontSize="14.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="TxtKickBypassStatus" Text="Остановлен" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                  </StackPanel>
+                </DockPanel>
+                <CheckBox x:Name="ChkAutoKickBypass" Content="Автоматически включать при нажатии «ВКЛЮЧИТЬ» в простом режиме (стримы slots/casino и VOD)" IsChecked="True" Margin="0,0,0,4" Click="ChkAutoKickBypass_Click"/>
+                <TextBlock Text="Через встроенный Psiphon идут только метаданные (kick.com, www.kick.com, web.kick.com, api.kick.com, player.kick.com). Само видео 1080p60 (stream.kick.com, live-video.net), YouTube 4K, Twitch и все игры идут напрямую на полной скорости." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Psiphon -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource PrimaryBtn}" Content="Запустить Psiphon" Margin="0,0,8,0" Click="BtnPsiphonStart_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Остановить" Click="BtnPsiphonStop_Click"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock Text="Psiphon (встроенный официальный клиент)" FontSize="14.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="TxtPsiphonStatus" Text="Проверка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                  </StackPanel>
+                </DockPanel>
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Обзор..." Margin="8,0,0,0" Click="BtnBrowsePsiphon_Click"/>
+                  <TextBlock DockPanel.Dock="Left" Text="psiphon3.exe:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBox x:Name="TxtPsiphonPath" Style="{StaticResource DarkTextBox}"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Opt-in Subscription Import -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Импорт пользовательской подписки (Opt-in, без вшитых серверов)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                <TextBlock Text="⚠ Предупреждение: владелец чужого бесплатного прокси/VLESS видит ваши домены (SNI/DNS) и IP. Используйте только доверенные источники или собственный сервер." FontSize="11.5" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                <TextBox x:Name="TxtSubInput" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="11.5" AcceptsReturn="True" Height="64" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
+                <WrapPanel Margin="0,0,0,8">
+                  <Button x:Name="BtnLoadSub" Style="{StaticResource PrimaryBtn}" Content="Загрузить / разобрать и проверить пинг" Margin="0,0,8,0" Click="BtnLoadSub_Click"/>
+                  <Button Style="{StaticResource SuccessBtn}" Content="Использовать выбранный узел (DPAPI → Гибрид)" Click="BtnUseSelectedSubNode_Click"/>
+                </WrapPanel>
+                <DataGrid x:Name="GridSubNodes" Height="130">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Протокол" Binding="{Binding Protocol}" Width="80"/>
+                    <DataGridTextColumn Header="Название" Binding="{Binding Tag}" Width="180"/>
+                    <DataGridTextColumn Header="Адрес" Binding="{Binding Endpoint}" Width="190"/>
+                    <DataGridTextColumn Header="TLS/Reality" Binding="{Binding Security}" Width="95"/>
+                    <DataGridTextColumn Header="TCP Пинг" Binding="{Binding LatencyText}" Width="*"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+
+            <!-- Offline Update & Mirror -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Оффлайн-обновление (с флешки) и резервное зеркало" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <DockPanel Margin="0,0,0,8">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Сохранить зеркало" Margin="8,0,0,0" Click="BtnSaveMirror_Click"/>
+                  <TextBlock DockPanel.Dock="Left" Text="Зеркало API релизов:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBox x:Name="TxtMirrorUrl" Style="{StaticResource DarkTextBox}"/>
+                </DockPanel>
+                <Button Style="{StaticResource SecondaryBtn}" Content="💿 Обновить ядро zapret2 из локального .zip..." HorizontalAlignment="Left" Click="BtnUpdateOfflineZip_Click"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Offline Reference -->
+            <Border Style="{StaticResource CardStyle}">
+              <StackPanel>
+                <TextBlock Text="Встроенный оффлайн-справочник (если интернет/GitHub недоступен)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                           Text="• Свежие мосты Tor: Telegram @GetBridgesBot  |  Email: bridges@torproject.org (текст: get transport obfs4 или webtunnel)  |  https://bridges.torproject.org&#x0a;• DoH-серверы: Cloudflare https://cloudflare-dns.com/dns-query (1.1.1.1)  |  Quad9 https://dns.quad9.net/dns-query (9.9.9.9)  |  AdGuard https://dns.adguard-dns.com/dns-query (94.140.14.14)&#x0a;• Если провайдер включил белые списки (доступны только РФ-IP): используйте транспорт Snowflake / WebTunnel или перенос обновлений через флешку (.zip).&#x0a;• Всегда держите локальную копию ZapretHub-Portable.zip на флешке."/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+        </Grid>
+      </ScrollViewer>
+
+      <!-- LOG / STATUS FOOTER -->
+      <Border Grid.Row="2" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="16,8">
+        <DockPanel>
+          <TextBlock x:Name="TxtFooterTime" DockPanel.Dock="Right" Text="" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtFooterLog" Text="Готово." FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </Border>
+    </Grid>
+    </Grid>
+  </Grid>
+</Window>

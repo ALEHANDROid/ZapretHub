@@ -1,0 +1,486 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
+
+namespace ZapretHub.Services;
+
+/// <summary>
+/// Routes ONLY Kick geo-checked metadata hosts (kick.com, www.kick.com, web.kick.com, api.kick.com, player.kick.com)
+/// through the embedded official Psiphon 3 local HTTP/SOCKS5 proxy via an in-process PAC server (AutoConfigURL).
+/// Heavy video streams (stream.kick.com 1080p60, *.live-video.net, files.kick.com, assets.kick.com) and all games,
+/// YouTube 4K, Twitch, Discord, banking, and RU sites stay DIRECT at full ISP speed with zero ping overhead.
+/// </summary>
+public static class KickGeoBypassService
+{
+    private const string PsiphonRegPath = @"Software\Psiphon3";
+    private const string InternetSettingsRegPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    private const string PacPathMarker = "/zaprethub.pac";
+
+    private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
+    private const int INTERNET_OPTION_REFRESH = 37;
+
+    private static readonly object Sync = new();
+    private static Process? _proc;
+    private static TcpListener? _pacListener;
+    private static CancellationTokenSource? _pacCts;
+    private static int _httpPort;
+    private static int _socksPort;
+    private static int _pacPort;
+    private static string _pacScript = "";
+    private static bool _hasRegBackup;
+    private static object? _origSkipProxy;
+    private static object? _origSkipAuto;
+    private static object? _origHttpPort;
+    private static object? _origSocksPort;
+    private static object? _origAutoConfigUrl;
+    private static bool _autoConfigWasOwned;
+
+    public static bool IsRunning
+    {
+        get
+        {
+            lock (Sync) return _proc is { HasExited: false } && _pacListener != null;
+        }
+    }
+
+    public static string EgressLocation { get; private set; } = "";
+    public static int HttpPort => _httpPort;
+    public static int SocksPort => _socksPort;
+    public static string PacUrl { get; private set; } = "";
+    public static string LastStatus { get; private set; } = "Остановлен";
+    public static event Action<string>? StatusChanged;
+
+    public static string ExtensionDir => Path.Combine(ConfigService.AppBaseDir, "extensions", "kick-bypass");
+
+    [DllImport("wininet.dll", SetLastError = true)]
+    private static extern bool InternetSetOptionW(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+    private static void NotifyWinInet()
+    {
+        try
+        {
+            InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+            InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Clears a leftover localhost zaprethub.pac URL if a previous ZapretHub process crashed or lost power.
+    /// </summary>
+    public static void CleanupStalePacOnStartup()
+    {
+        try
+        {
+            using var inet = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
+            var cur = inet?.GetValue("AutoConfigURL") as string ?? "";
+            if (cur.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) &&
+                cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
+            {
+                inet?.DeleteValue("AutoConfigURL", false);
+                NotifyWinInet();
+            }
+        }
+        catch { }
+    }
+
+    public static async Task<(bool Ok, string Message)> StartAsync(
+        string customPsiphonPath,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (IsRunning && !string.IsNullOrEmpty(EgressLocation))
+            return (true, $"Kick гео-обход уже активен (локация: {EgressLocation}).");
+
+        var exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
+        if (string.IsNullOrEmpty(exe))
+        {
+            LastStatus = "psiphon3.exe не найден";
+            StatusChanged?.Invoke(LastStatus);
+            return (false, "Встроенный psiphon3.exe не найден в папке core\\.");
+        }
+
+        // Stop any conflicting full-system Psiphon instance cleanly before starting split mode.
+        Stop();
+        PsiphonService.Stop();
+        await Task.Delay(250, ct);
+
+        try
+        {
+            BackupRegistryOnce();
+
+            _httpPort = PickFreePort(18081);
+            _socksPort = PickFreePort(18082, _httpPort);
+
+            using (var key = Registry.CurrentUser.CreateSubKey(PsiphonRegPath))
+            {
+                key.SetValue("SkipProxySettings", 1, RegistryValueKind.DWord);
+                key.SetValue("SkipAutoConnect", 0, RegistryValueKind.DWord);
+                key.SetValue("LocalHttpProxyPort", _httpPort, RegistryValueKind.DWord);
+                key.SetValue("LocalSocksProxyPort", _socksPort, RegistryValueKind.DWord);
+            }
+
+            LastStatus = "Запуск встроенного Psiphon для Kick...";
+            progress?.Report(LastStatus);
+            StatusChanged?.Invoke(LastStatus);
+
+            var psi = new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = Path.GetDirectoryName(exe)!,
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized
+            };
+
+            var proc = Process.Start(psi);
+            if (proc == null)
+            {
+                RestoreRegistry();
+                LastStatus = "Не удалось запустить psiphon3.exe";
+                StatusChanged?.Invoke(LastStatus);
+                return (false, LastStatus);
+            }
+
+            proc.EnableRaisingEvents = true;
+            proc.Exited += (_, _) =>
+            {
+                bool shouldCleanup;
+                lock (Sync)
+                {
+                    shouldCleanup = ReferenceEquals(_proc, proc);
+                }
+                if (shouldCleanup)
+                {
+                    Stop();
+                }
+            };
+
+            lock (Sync) _proc = proc;
+
+            // Wait for Psiphon tunnel to come up and verify egress country is non-RU before setting PAC.
+            var loc = await WaitForNonRuEgressAsync(_httpPort, proc, progress, ct);
+            if (string.IsNullOrEmpty(loc))
+            {
+                Stop();
+                LastStatus = "Psiphon не успел подключиться для Kick";
+                StatusChanged?.Invoke(LastStatus);
+                return (false, "Psiphon не смог установить соединение (попробуйте повторить или нажать «Смена региона»).");
+            }
+
+            EgressLocation = loc;
+            StartPacServer(_httpPort, _socksPort);
+            ApplyAutoConfigUrl(PacUrl);
+
+            LastStatus = $"Активен (локация: {loc} • только kick.com/web.kick.com, видео напрямую)";
+            progress?.Report($"Kick гео-обход активен ({loc})");
+            StatusChanged?.Invoke(LastStatus);
+            return (true, LastStatus);
+        }
+        catch (OperationCanceledException)
+        {
+            Stop();
+            return (false, "Отменено.");
+        }
+        catch (Exception ex)
+        {
+            Stop();
+            LastStatus = $"Ошибка Kick гео-обхода: {ex.Message}";
+            StatusChanged?.Invoke(LastStatus);
+            return (false, LastStatus);
+        }
+    }
+
+    public static void Stop()
+    {
+        Process? procToKill;
+        TcpListener? listener;
+        CancellationTokenSource? cts;
+        bool needRestore;
+
+        lock (Sync)
+        {
+            procToKill = _proc;
+            _proc = null;
+            listener = _pacListener;
+            _pacListener = null;
+            cts = _pacCts;
+            _pacCts = null;
+            needRestore = _hasRegBackup || _autoConfigWasOwned;
+        }
+
+        try { cts?.Cancel(); } catch { }
+        try { listener?.Stop(); } catch { }
+        try { cts?.Dispose(); } catch { }
+
+        if (procToKill != null)
+        {
+            try
+            {
+                if (!procToKill.HasExited)
+                {
+                    procToKill.Kill(entireProcessTree: true);
+                    procToKill.WaitForExit(2000);
+                }
+            }
+            catch { }
+            finally
+            {
+                procToKill.Dispose();
+            }
+        }
+
+        if (needRestore)
+        {
+            RestoreRegistry();
+        }
+
+        EgressLocation = "";
+        PacUrl = "";
+        _httpPort = 0;
+        _socksPort = 0;
+        _pacPort = 0;
+        LastStatus = "Остановлен";
+        StatusChanged?.Invoke(LastStatus);
+    }
+
+    private static void StartPacServer(int httpPort, int socksPort)
+    {
+        _pacScript =
+            "function FindProxyForURL(url, host) {\n" +
+            "  host = (host || \"\").toLowerCase();\n" +
+            "  if (isPlainHostName(host) || host === \"localhost\" || host === \"127.0.0.1\" || host === \"::1\") return \"DIRECT\";\n" +
+            "  if (host === \"kick.com\" || host === \"www.kick.com\" || host === \"web.kick.com\" || host === \"api.kick.com\" || host === \"player.kick.com\") {\n" +
+            $"    return \"PROXY 127.0.0.1:{httpPort}; SOCKS5 127.0.0.1:{socksPort}; DIRECT\";\n" +
+            "  }\n" +
+            "  return \"DIRECT\";\n" +
+            "}\n";
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        _pacPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        PacUrl = $"http://127.0.0.1:{_pacPort}{PacPathMarker}?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+
+        var cts = new CancellationTokenSource();
+        lock (Sync)
+        {
+            _pacListener = listener;
+            _pacCts = cts;
+        }
+
+        _ = Task.Run(() => ServePacLoopAsync(listener, _pacScript, cts.Token), cts.Token);
+    }
+
+    private static async Task ServePacLoopAsync(TcpListener listener, string pacBody, CancellationToken ct)
+    {
+        var bodyBytes = Encoding.UTF8.GetBytes(pacBody);
+        var headerBytes = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
+            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+            $"Content-Length: {bodyBytes.Length}\r\n" +
+            "Connection: close\r\n\r\n");
+
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await listener.AcceptTcpClientAsync(ct);
+            }
+            catch
+            {
+                break;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                using (client)
+                {
+                    try
+                    {
+                        client.ReceiveTimeout = 1500;
+                        client.SendTimeout = 1500;
+                        await using var stream = client.GetStream();
+                        var buf = new byte[512];
+                        using var readCts = new CancellationTokenSource(1200);
+                        try { _ = await stream.ReadAsync(buf, readCts.Token); } catch { }
+                        await stream.WriteAsync(headerBytes, ct);
+                        await stream.WriteAsync(bodyBytes, ct);
+                        await stream.FlushAsync(ct);
+                    }
+                    catch { }
+                }
+            }, ct);
+        }
+    }
+
+    private static async Task<string> WaitForNonRuEgressAsync(int httpPort, Process proc, IProgress<string>? progress, CancellationToken ct)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = true,
+            Proxy = new WebProxy($"http://127.0.0.1:{httpPort}"),
+            ConnectTimeout = TimeSpan.FromSeconds(4)
+        };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+
+        for (int attempt = 1; attempt <= 28; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (proc.HasExited) return "";
+
+            if (attempt == 1 || attempt % 4 == 0)
+                progress?.Report($"Подключаю Kick гео-обход (Psiphon, {attempt}с)...");
+
+            if (await CanConnectLoopbackAsync(httpPort, 300))
+            {
+                try
+                {
+                    var trace = await client.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", ct);
+                    foreach (var line in trace.Split('\n'))
+                    {
+                        if (line.StartsWith("loc=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var loc = line[4..].Trim().ToUpperInvariant();
+                            if (!string.IsNullOrEmpty(loc) && loc != "RU")
+                                return loc;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            await Task.Delay(1000, ct);
+        }
+        return "";
+    }
+
+    private static async Task<bool> CanConnectLoopbackAsync(int port, int timeoutMs)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = new CancellationTokenSource(timeoutMs);
+            await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+            return tcp.Connected;
+        }
+        catch { return false; }
+    }
+
+    private static int PickFreePort(int preferred, int avoid = -1)
+    {
+        if (preferred != avoid && IsPortAvailable(preferred))
+            return preferred;
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port == avoid ? PickFreePort(preferred + 2, avoid) : port;
+    }
+
+    private static bool IsPortAvailable(int port)
+    {
+        try
+        {
+            using var l = new TcpListener(IPAddress.Loopback, port);
+            l.Start();
+            l.Stop();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static void BackupRegistryOnce()
+    {
+        lock (Sync)
+        {
+            if (_hasRegBackup) return;
+            using (var pk = Registry.CurrentUser.OpenSubKey(PsiphonRegPath, false))
+            {
+                _origSkipProxy = pk?.GetValue("SkipProxySettings");
+                _origSkipAuto = pk?.GetValue("SkipAutoConnect");
+                _origHttpPort = pk?.GetValue("LocalHttpProxyPort");
+                _origSocksPort = pk?.GetValue("LocalSocksProxyPort");
+            }
+            using (var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, false))
+            {
+                var cur = ik?.GetValue("AutoConfigURL") as string;
+                _origAutoConfigUrl = (!string.IsNullOrEmpty(cur) && cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
+                    ? null
+                    : cur;
+            }
+            _hasRegBackup = true;
+        }
+    }
+
+    private static void ApplyAutoConfigUrl(string pacUrl)
+    {
+        using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
+        ik?.SetValue("AutoConfigURL", pacUrl, RegistryValueKind.String);
+        lock (Sync) _autoConfigWasOwned = true;
+        NotifyWinInet();
+    }
+
+    private static void RestoreRegistry()
+    {
+        object? skipProxy, skipAuto, httpPort, socksPort, autoCfg;
+        bool hadBackup, ownedAuto;
+        lock (Sync)
+        {
+            hadBackup = _hasRegBackup;
+            ownedAuto = _autoConfigWasOwned;
+            skipProxy = _origSkipProxy;
+            skipAuto = _origSkipAuto;
+            httpPort = _origHttpPort;
+            socksPort = _origSocksPort;
+            autoCfg = _origAutoConfigUrl;
+            _hasRegBackup = false;
+            _autoConfigWasOwned = false;
+        }
+
+        if (hadBackup)
+        {
+            try
+            {
+                using var pk = Registry.CurrentUser.OpenSubKey(PsiphonRegPath, true);
+                if (pk != null)
+                {
+                    RestoreValue(pk, "SkipProxySettings", skipProxy, RegistryValueKind.DWord);
+                    RestoreValue(pk, "SkipAutoConnect", skipAuto, RegistryValueKind.DWord);
+                    RestoreValue(pk, "LocalHttpProxyPort", httpPort, RegistryValueKind.DWord);
+                    RestoreValue(pk, "LocalSocksProxyPort", socksPort, RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+        }
+
+        if (ownedAuto)
+        {
+            try
+            {
+                using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
+                if (ik != null)
+                {
+                    if (autoCfg is string s && !string.IsNullOrEmpty(s))
+                        ik.SetValue("AutoConfigURL", s, RegistryValueKind.String);
+                    else
+                        ik.DeleteValue("AutoConfigURL", false);
+                }
+            }
+            catch { }
+            NotifyWinInet();
+        }
+    }
+
+    private static void RestoreValue(RegistryKey key, string name, object? value, RegistryValueKind kind)
+    {
+        if (value != null)
+            key.SetValue(name, value, kind);
+        else
+            key.DeleteValue(name, false);
+    }
+}

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "ZapretHub Kick Live Bypass",
+  "version": "1.0.0",
+  "description": "Лёгкий резервный обход гео-блокировки прямых трансляций Kick без сторонних серверов и прокси.",
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.kick.com/*"
+      ],
+      "js": [
+        "kick-live-bypass.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    }
+  ]
+}
