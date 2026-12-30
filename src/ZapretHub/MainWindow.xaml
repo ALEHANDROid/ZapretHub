@@ -121,6 +121,15 @@
           <!-- 2 Clean Action Buttons -->
           <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="🛠  Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
           <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Для стримов и сайтов с жёстким ограничением по стране (например, slots/casino)" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
+
+          <!-- Thin Feedback Row -->
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+            <Button x:Name="BtnSimpleCopyReport" Content="📋 Отчёт" ToolTip="Скопировать обезличенный отчёт (без IP, путей и ключей)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnCopyAnonReport_Click"/>
+            <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
+            <Button x:Name="BtnSimpleReportIssue" Content="🐞 Ошибка" ToolTip="Сообщить об ошибке или проблеме с игрой/сайтом (GitHub Issues)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnReportIssue_Click"/>
+            <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
+            <Button x:Name="BtnSimpleDiscussions" Content="💬 Отзыв" ToolTip="Задать вопрос, оставить отзыв или предложить идею (GitHub Discussions)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnOpenDiscussions_Click"/>
+          </StackPanel>
         </StackPanel>
       </ScrollViewer>
 
@@ -155,7 +164,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
           <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.6 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.7 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">

@@ -1,11 +1,11 @@
-# ZapretHub v1.5.6
+# ZapretHub v1.5.7
 
 Лёгкое автономное нативное приложение (**Windows 10/11 x64**, `.NET 10 WPF`, без Electron и сторонних NuGet-зависимостей) для обхода DPI/ТСПУ, DNS-перехвата и региональных ограничений в один клик.
 
 > **📖 [Подробное руководство по настройке со скриншотами всех вкладок («Расширенный» режим)](docs/GUIDE.md)**
 
 <p align="center">
-  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.6 — Простой режим" width="320" />
+  <img src="docs/images/01-simple.png" alt="ZapretHub v1.5.7 — Простой режим" width="320" />
 </p>
 
 ## Возможности

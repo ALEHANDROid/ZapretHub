@@ -275,7 +275,8 @@ public partial class MainWindow : Window
             e.Cancel = true;
             Hide();
             TrimMemory();
-            Log("Свёрнуто в трей.");
+            TxtFooterLog.Text = "Свёрнуто в трей.";
+            TxtFooterTime.Text = DateTime.Now.ToString("HH:mm:ss");
             return;
         }
         base.OnClosing(e);
@@ -1963,6 +1964,7 @@ public partial class MainWindow : Window
     private async void BtnCopyAnonReport_Click(object sender, RoutedEventArgs e)
     {
         BtnCopyAnonReport.IsEnabled = false;
+        BtnSimpleCopyReport.IsEnabled = false;
         try
         {
             Log("Собираю обезличенный отчёт диагностики...");
@@ -1983,7 +1985,11 @@ public partial class MainWindow : Window
         {
             MessageBox.Show($"Не удалось скопировать отчёт: {ex.Message}", "Отчёт", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        finally { BtnCopyAnonReport.IsEnabled = true; }
+        finally
+        {
+            BtnCopyAnonReport.IsEnabled = true;
+            BtnSimpleCopyReport.IsEnabled = true;
+        }
     }
 
     private void BtnReportIssue_Click(object sender, RoutedEventArgs e)
@@ -1995,6 +2001,18 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             MessageBox.Show($"Не удалось открыть браузер: {ex.Message}", "Обратная связь", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void BtnOpenDiscussions_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("https://github.com/ALEHANDROid/ZapretHub/discussions") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Не удалось открыть браузер: {ex.Message}", "Отзывы и обсуждения", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
