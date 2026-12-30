@@ -23,7 +23,50 @@ public sealed class HubSettings
     public int TorHttpPort { get; set; } = 9080;
     public bool TorSetSystemProxy { get; set; } = false;
     public bool AutoKickGeoBypass { get; set; } = true;
+    public bool ChainPsiphonViaWarpProxy { get; set; } = true;
     public string PsiphonPath { get; set; } = "";
+    public List<string> GeoBypassDomains { get; set; } = new()
+    {
+        "kick.com",
+        "www.kick.com",
+        "web.kick.com",
+        "api.kick.com",
+        "player.kick.com",
+        "miro.com",
+        "mirostatic.com",
+        "realtimeboard.com",
+        "openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "sora.com",
+        "claude.ai",
+        "anthropic.com",
+        "claude.com",
+        "gemini.google.com",
+        "aistudio.google.com",
+        "notebooklm.google.com",
+        "perplexity.ai",
+        "x.ai",
+        "grok.com",
+        "cursor.com",
+        "cursor.sh",
+        "elevenlabs.io",
+        "deepl.com",
+        "notion.so",
+        "notion.site",
+        "canva.com",
+        "linear.app",
+        "spotify.com",
+        "scdn.co",
+        "patreon.com",
+        "netflix.com",
+        "instagram.com",
+        "cdninstagram.com",
+        "threads.net",
+        "facebook.com",
+        "fbcdn.net"
+    };
     public int WarpProxyPort { get; set; } = 40000;
     public string WarpMode { get; set; } = "proxy";
     public string WarpProtocol { get; set; } = "MASQUE";

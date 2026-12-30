@@ -5,21 +5,31 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace ZapretHub.Services;
 
 /// <summary>
-/// Routes ONLY Kick geo-checked metadata hosts (kick.com, www.kick.com, web.kick.com, api.kick.com, player.kick.com)
-/// through the embedded official Psiphon 3 local HTTP/SOCKS5 proxy via an in-process PAC server (AutoConfigURL).
-/// Heavy video streams (stream.kick.com 1080p60, *.live-video.net, files.kick.com, assets.kick.com) and all games,
-/// YouTube 4K, Twitch, Discord, banking, and RU sites stay DIRECT at full ISP speed with zero ping overhead.
+/// Smart Geo-Bypass Split-PAC: routes ONLY geo-blocked websites and Kick metadata hosts
+/// through the embedded official Psiphon 3 local HTTP/SOCKS5 proxy via an in-process PAC server.
+/// Automatically chains Psiphon through local Cloudflare WARP Proxy (MASQUE h2) when available so
+/// Psiphon connects past TSPU in ~3 seconds with zero TUN adapter conflict.
+/// Heavy video streams (stream.kick.com 1080p60, *.live-video.net, googlevideo.com), games,
+/// YouTube 4K, Twitch, Discord, banking, and .ru/.su/.рф sites stay DIRECT at full ISP speed.
 /// </summary>
 public static class KickGeoBypassService
 {
     private const string PsiphonRegPath = @"Software\Psiphon3";
     private const string InternetSettingsRegPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     private const string PacPathMarker = "/zaprethub.pac";
+
+    private static readonly Regex SafeDomainRegex = new(@"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$", RegexOptions.Compiled);
+
+    private static readonly HashSet<string> ExactOnlyKickHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "kick.com", "www.kick.com", "web.kick.com", "api.kick.com", "player.kick.com"
+    };
 
     private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
     private const int INTERNET_OPTION_REFRESH = 37;
@@ -31,14 +41,16 @@ public static class KickGeoBypassService
     private static int _httpPort;
     private static int _socksPort;
     private static int _pacPort;
-    private static string _pacScript = "";
+    private static volatile string _pacScript = "";
     private static bool _hasRegBackup;
     private static object? _origSkipProxy;
     private static object? _origSkipAuto;
     private static object? _origHttpPort;
     private static object? _origSocksPort;
+    private static object? _origParentProxy;
     private static object? _origAutoConfigUrl;
     private static bool _autoConfigWasOwned;
+    private static bool _usedWarpChain;
 
     public static bool IsRunning
     {
@@ -51,6 +63,7 @@ public static class KickGeoBypassService
     public static string EgressLocation { get; private set; } = "";
     public static int HttpPort => _httpPort;
     public static int SocksPort => _socksPort;
+    public static bool UsedWarpChain => _usedWarpChain;
     public static string PacUrl { get; private set; } = "";
     public static string LastStatus { get; private set; } = "Остановлен";
     public static event Action<string>? StatusChanged;
@@ -70,9 +83,6 @@ public static class KickGeoBypassService
         catch { }
     }
 
-    /// <summary>
-    /// Clears a leftover localhost zaprethub.pac URL if a previous ZapretHub process crashed or lost power.
-    /// </summary>
     public static void CleanupStalePacOnStartup()
     {
         try
@@ -89,13 +99,87 @@ public static class KickGeoBypassService
         catch { }
     }
 
+    public static string[] NormalizeDomains(IEnumerable<string>? domains)
+    {
+        if (domains == null) return Array.Empty<string>();
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in domains)
+        {
+            var d = raw.Trim().ToLowerInvariant();
+            if (d.StartsWith("http://", StringComparison.Ordinal)) d = d[7..];
+            else if (d.StartsWith("https://", StringComparison.Ordinal)) d = d[8..];
+            var slash = d.IndexOf('/');
+            if (slash >= 0) d = d[..slash];
+            var colon = d.IndexOf(':');
+            if (colon >= 0) d = d[..colon];
+            if (d.StartsWith("*.", StringComparison.Ordinal)) d = d[2..];
+            d = d.Trim('.');
+            if (string.IsNullOrEmpty(d) || d.EndsWith(".ru", StringComparison.Ordinal) || d.EndsWith(".su", StringComparison.Ordinal))
+                continue;
+            if (!SafeDomainRegex.IsMatch(d)) continue;
+            if (seen.Add(d)) list.Add(d);
+        }
+        return list.ToArray();
+    }
+
+    public static string BuildPacScript(IEnumerable<string> domains, int httpPort, int socksPort)
+    {
+        var clean = NormalizeDomains(domains);
+        var exact = clean.Where(d => ExactOnlyKickHosts.Contains(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var suffixes = clean.Where(d => !ExactOnlyKickHosts.Contains(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("function FindProxyForURL(url, host) {");
+        sb.AppendLine("  host = (host || \"\").toLowerCase();");
+        sb.AppendLine("  if (isPlainHostName(host) || host === \"localhost\" || host === \"127.0.0.1\" || host === \"::1\") return \"DIRECT\";");
+        sb.AppendLine("  if (dnsDomainIs(host, \".ru\") || dnsDomainIs(host, \".su\") || host === \"stream.kick.com\" || host === \"files.kick.com\" || host === \"assets.kick.com\" || host === \"static.kick.com\" || dnsDomainIs(host, \".live-video.net\")) return \"DIRECT\";");
+        sb.AppendLine($"  var p = \"PROXY 127.0.0.1:{httpPort}; SOCKS5 127.0.0.1:{socksPort}; DIRECT\";");
+        if (exact.Length > 0)
+        {
+            sb.Append("  if (");
+            sb.Append(string.Join(" || ", exact.Select(h => $"host === \"{h}\"")));
+            sb.AppendLine(") return p;");
+        }
+        if (suffixes.Length > 0)
+        {
+            sb.Append("  var sfx = [");
+            sb.Append(string.Join(",", suffixes.Select(d => $"\"{d}\"")));
+            sb.AppendLine("];");
+            sb.AppendLine("  for (var i = 0; i < sfx.length; i++) {");
+            sb.AppendLine("    var d = sfx[i];");
+            sb.AppendLine("    if (host === d || dnsDomainIs(host, \".\" + d)) return p;");
+            sb.AppendLine("  }");
+        }
+        sb.AppendLine("  return \"DIRECT\";");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    public static void UpdateDomainsLive(IEnumerable<string> domains)
+    {
+        lock (Sync)
+        {
+            if (_pacListener == null || _httpPort <= 0) return;
+            _pacScript = BuildPacScript(domains, _httpPort, _socksPort);
+            PacUrl = $"http://127.0.0.1:{_pacPort}{PacPathMarker}?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+        }
+        ApplyAutoConfigUrl(PacUrl);
+    }
+
     public static async Task<(bool Ok, string Message)> StartAsync(
         string customPsiphonPath,
         IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IEnumerable<string>? geoDomains = null,
+        bool chainViaWarpProxy = true,
+        int warpProxyPort = 40000)
     {
         if (IsRunning && !string.IsNullOrEmpty(EgressLocation))
-            return (true, $"Kick гео-обход уже активен (локация: {EgressLocation}).");
+        {
+            if (geoDomains != null) UpdateDomainsLive(geoDomains);
+            return (true, LastStatus);
+        }
 
         var exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
         if (string.IsNullOrEmpty(exe))
@@ -105,7 +189,10 @@ public static class KickGeoBypassService
             return (false, "Встроенный psiphon3.exe не найден в папке core\\.");
         }
 
-        // Stop any conflicting full-system Psiphon instance cleanly before starting split mode.
+        var domainList = NormalizeDomains(geoDomains);
+        if (domainList.Length == 0)
+            domainList = ExactOnlyKickHosts.ToArray();
+
         Stop();
         PsiphonService.Stop();
         await Task.Delay(250, ct);
@@ -113,6 +200,37 @@ public static class KickGeoBypassService
         try
         {
             BackupRegistryOnce();
+
+            // Optionally accelerate Psiphon bootstrap via local WARP Proxy (no TUN adapter conflict, connects in ~3s past TSPU!)
+            string parentProxy = "";
+            _usedWarpChain = false;
+            if (chainViaWarpProxy && warpProxyPort is >= 1024 and <= 65535)
+            {
+                if (await CanConnectLoopbackAsync(warpProxyPort, 300))
+                {
+                    parentProxy = $"127.0.0.1:{warpProxyPort}";
+                    _usedWarpChain = true;
+                }
+                else
+                {
+                    var warpStatus = await VpnHybridService.GetWarpStatusAsync();
+                    if (warpStatus.Equals("Disconnected", StringComparison.OrdinalIgnoreCase))
+                    {
+                        progress?.Report("Поднимаю WARP Proxy (MASQUE h2) для быстрого старта Psiphon...");
+                        await VpnHybridService.StartWarpProxyCoexistAsync(warpProxyPort, "MASQUE", "h2-only");
+                        for (int w = 0; w < 6; w++)
+                        {
+                            if (await CanConnectLoopbackAsync(warpProxyPort, 300))
+                            {
+                                parentProxy = $"127.0.0.1:{warpProxyPort}";
+                                _usedWarpChain = true;
+                                break;
+                            }
+                            await Task.Delay(500, ct);
+                        }
+                    }
+                }
+            }
 
             _httpPort = PickFreePort(18081);
             _socksPort = PickFreePort(18082, _httpPort);
@@ -123,9 +241,11 @@ public static class KickGeoBypassService
                 key.SetValue("SkipAutoConnect", 0, RegistryValueKind.DWord);
                 key.SetValue("LocalHttpProxyPort", _httpPort, RegistryValueKind.DWord);
                 key.SetValue("LocalSocksProxyPort", _socksPort, RegistryValueKind.DWord);
+                key.SetValue("SSHParentProxyHost", parentProxy, RegistryValueKind.String);
             }
 
-            LastStatus = "Запуск встроенного Psiphon для Kick...";
+            var modeNote = _usedWarpChain ? "WARP→Psiphon" : "Psiphon";
+            LastStatus = $"Запуск {modeNote} для гео-сайтов...";
             progress?.Report(LastStatus);
             StatusChanged?.Invoke(LastStatus);
 
@@ -149,34 +269,27 @@ public static class KickGeoBypassService
             proc.Exited += (_, _) =>
             {
                 bool shouldCleanup;
-                lock (Sync)
-                {
-                    shouldCleanup = ReferenceEquals(_proc, proc);
-                }
-                if (shouldCleanup)
-                {
-                    Stop();
-                }
+                lock (Sync) shouldCleanup = ReferenceEquals(_proc, proc);
+                if (shouldCleanup) Stop();
             };
 
             lock (Sync) _proc = proc;
 
-            // Wait for Psiphon tunnel to come up and verify egress country is non-RU before setting PAC.
-            var loc = await WaitForNonRuEgressAsync(_httpPort, proc, progress, ct);
+            var loc = await WaitForNonRuEgressAsync(_httpPort, proc, progress, modeNote, ct);
             if (string.IsNullOrEmpty(loc))
             {
                 Stop();
-                LastStatus = "Psiphon не успел подключиться для Kick";
+                LastStatus = $"{modeNote} не успел подключиться";
                 StatusChanged?.Invoke(LastStatus);
-                return (false, "Psiphon не смог установить соединение (попробуйте повторить или нажать «Смена региона»).");
+                return (false, $"{modeNote} не смог установить соединение (попробуйте повторить или включить WARP Proxy).");
             }
 
             EgressLocation = loc;
-            StartPacServer(_httpPort, _socksPort);
+            StartPacServer(domainList, _httpPort, _socksPort);
             ApplyAutoConfigUrl(PacUrl);
 
-            LastStatus = $"Активен (локация: {loc} • только kick.com/web.kick.com, видео напрямую)";
-            progress?.Report($"Kick гео-обход активен ({loc})");
+            LastStatus = $"Активен ({loc}, {modeNote} • {domainList.Length} доменов • игры/видео напрямую)";
+            progress?.Report($"Geo-Bypass активен ({loc}, {modeNote})");
             StatusChanged?.Invoke(LastStatus);
             return (true, LastStatus);
         }
@@ -188,7 +301,7 @@ public static class KickGeoBypassService
         catch (Exception ex)
         {
             Stop();
-            LastStatus = $"Ошибка Kick гео-обхода: {ex.Message}";
+            LastStatus = $"Ошибка Geo-Bypass: {ex.Message}";
             StatusChanged?.Invoke(LastStatus);
             return (false, LastStatus);
         }
@@ -227,37 +340,24 @@ public static class KickGeoBypassService
                 }
             }
             catch { }
-            finally
-            {
-                procToKill.Dispose();
-            }
+            finally { procToKill.Dispose(); }
         }
 
-        if (needRestore)
-        {
-            RestoreRegistry();
-        }
+        if (needRestore) RestoreRegistry();
 
         EgressLocation = "";
         PacUrl = "";
         _httpPort = 0;
         _socksPort = 0;
         _pacPort = 0;
+        _usedWarpChain = false;
         LastStatus = "Остановлен";
         StatusChanged?.Invoke(LastStatus);
     }
 
-    private static void StartPacServer(int httpPort, int socksPort)
+    private static void StartPacServer(IEnumerable<string> domains, int httpPort, int socksPort)
     {
-        _pacScript =
-            "function FindProxyForURL(url, host) {\n" +
-            "  host = (host || \"\").toLowerCase();\n" +
-            "  if (isPlainHostName(host) || host === \"localhost\" || host === \"127.0.0.1\" || host === \"::1\") return \"DIRECT\";\n" +
-            "  if (host === \"kick.com\" || host === \"www.kick.com\" || host === \"web.kick.com\" || host === \"api.kick.com\" || host === \"player.kick.com\") {\n" +
-            $"    return \"PROXY 127.0.0.1:{httpPort}; SOCKS5 127.0.0.1:{socksPort}; DIRECT\";\n" +
-            "  }\n" +
-            "  return \"DIRECT\";\n" +
-            "}\n";
+        _pacScript = BuildPacScript(domains, httpPort, socksPort);
 
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -271,30 +371,16 @@ public static class KickGeoBypassService
             _pacCts = cts;
         }
 
-        _ = Task.Run(() => ServePacLoopAsync(listener, _pacScript, cts.Token), cts.Token);
+        _ = Task.Run(() => ServePacLoopAsync(listener, cts.Token), cts.Token);
     }
 
-    private static async Task ServePacLoopAsync(TcpListener listener, string pacBody, CancellationToken ct)
+    private static async Task ServePacLoopAsync(TcpListener listener, CancellationToken ct)
     {
-        var bodyBytes = Encoding.UTF8.GetBytes(pacBody);
-        var headerBytes = Encoding.ASCII.GetBytes(
-            "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
-            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-            $"Content-Length: {bodyBytes.Length}\r\n" +
-            "Connection: close\r\n\r\n");
-
         while (!ct.IsCancellationRequested)
         {
             TcpClient client;
-            try
-            {
-                client = await listener.AcceptTcpClientAsync(ct);
-            }
-            catch
-            {
-                break;
-            }
+            try { client = await listener.AcceptTcpClientAsync(ct); }
+            catch { break; }
 
             _ = Task.Run(async () =>
             {
@@ -308,6 +394,15 @@ public static class KickGeoBypassService
                         var buf = new byte[512];
                         using var readCts = new CancellationTokenSource(1200);
                         try { _ = await stream.ReadAsync(buf, readCts.Token); } catch { }
+
+                        var bodyBytes = Encoding.UTF8.GetBytes(_pacScript);
+                        var headerBytes = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/x-ns-proxy-autoconfig\r\n" +
+                            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                            $"Content-Length: {bodyBytes.Length}\r\n" +
+                            "Connection: close\r\n\r\n");
+
                         await stream.WriteAsync(headerBytes, ct);
                         await stream.WriteAsync(bodyBytes, ct);
                         await stream.FlushAsync(ct);
@@ -318,7 +413,7 @@ public static class KickGeoBypassService
         }
     }
 
-    private static async Task<string> WaitForNonRuEgressAsync(int httpPort, Process proc, IProgress<string>? progress, CancellationToken ct)
+    private static async Task<string> WaitForNonRuEgressAsync(int httpPort, Process proc, IProgress<string>? progress, string modeNote, CancellationToken ct)
     {
         var handler = new SocketsHttpHandler
         {
@@ -328,13 +423,13 @@ public static class KickGeoBypassService
         };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
 
-        for (int attempt = 1; attempt <= 28; attempt++)
+        for (int attempt = 1; attempt <= 50; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             if (proc.HasExited) return "";
 
             if (attempt == 1 || attempt % 4 == 0)
-                progress?.Report($"Подключаю Kick гео-обход (Psiphon, {attempt}с)...");
+                progress?.Report($"Подключаю Smart Geo-Bypass ({modeNote}, {attempt}с)...");
 
             if (await CanConnectLoopbackAsync(httpPort, 300))
             {
@@ -405,6 +500,7 @@ public static class KickGeoBypassService
                 _origSkipAuto = pk?.GetValue("SkipAutoConnect");
                 _origHttpPort = pk?.GetValue("LocalHttpProxyPort");
                 _origSocksPort = pk?.GetValue("LocalSocksProxyPort");
+                _origParentProxy = pk?.GetValue("SSHParentProxyHost");
             }
             using (var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, false))
             {
@@ -427,7 +523,7 @@ public static class KickGeoBypassService
 
     private static void RestoreRegistry()
     {
-        object? skipProxy, skipAuto, httpPort, socksPort, autoCfg;
+        object? skipProxy, skipAuto, httpPort, socksPort, parentProxy, autoCfg;
         bool hadBackup, ownedAuto;
         lock (Sync)
         {
@@ -437,6 +533,7 @@ public static class KickGeoBypassService
             skipAuto = _origSkipAuto;
             httpPort = _origHttpPort;
             socksPort = _origSocksPort;
+            parentProxy = _origParentProxy;
             autoCfg = _origAutoConfigUrl;
             _hasRegBackup = false;
             _autoConfigWasOwned = false;
@@ -453,6 +550,7 @@ public static class KickGeoBypassService
                     RestoreValue(pk, "SkipAutoConnect", skipAuto, RegistryValueKind.DWord);
                     RestoreValue(pk, "LocalHttpProxyPort", httpPort, RegistryValueKind.DWord);
                     RestoreValue(pk, "LocalSocksProxyPort", socksPort, RegistryValueKind.DWord);
+                    RestoreValue(pk, "SSHParentProxyHost", parentProxy, RegistryValueKind.String);
                 }
             }
             catch { }

@@ -67,7 +67,7 @@ public partial class MainWindow : Window
             {
                 if (KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation))
                 {
-                    TxtSimpleSubline.Text = $"4K, Twitch, Kick ({KickGeoBypassService.EgressLocation}/VOD), игры и DNS активны";
+                    TxtSimpleSubline.Text = $"4K, Twitch, Kick, Miro, AI ({KickGeoBypassService.EgressLocation}), игры и DNS активны";
                 }
             }
         });
@@ -84,6 +84,13 @@ public partial class MainWindow : Window
             {
                 await RefreshAllAsync();
                 _advancedDataLoaded = true;
+                var stAdv = ZapretServiceManager.GetStatus(_settings.ZapretDir);
+                var zapOnAdv = stAdv.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || stAdv.Winws2Pid.HasValue;
+                if (zapOnAdv && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning && !PsiphonService.IsRunning && !_torService.IsRunning &&
+                    !_kickAutoStartAttempted && !_kickAutoStartInFlight && !string.IsNullOrEmpty(PsiphonService.FindPsiphonExe(_settings.PsiphonPath)))
+                {
+                    _ = AutoEnsureKickBypassAsync();
+                }
             }
             if (_settings.StartMinimized)
             {
@@ -120,6 +127,8 @@ public partial class MainWindow : Window
         TxtTorHttpPort.Text = _settings.TorHttpPort.ToString();
         ChkTorSysProxy.IsChecked = _settings.TorSetSystemProxy;
         ChkAutoKickBypass.IsChecked = _settings.AutoKickGeoBypass;
+        ChkChainWarpPsiphon.IsChecked = _settings.ChainPsiphonViaWarpProxy;
+        TxtGeoBypassDomains.Text = string.Join("\r\n", _settings.GeoBypassDomains);
         TxtKickBypassStatus.Text = KickGeoBypassService.LastStatus;
         TxtTorBridges.Text = TorService.LoadCustomBridgesText();
         var psiphonExe = PsiphonService.FindPsiphonExe(_settings.PsiphonPath);
@@ -397,7 +406,7 @@ public partial class MainWindow : Window
         else if (zapretOn)
         {
             var kickNote = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
-                ? $"4K, Twitch, Kick ({KickGeoBypassService.EgressLocation}/VOD), игры и DNS активны"
+                ? $"4K, Twitch, Kick, Miro, AI ({KickGeoBypassService.EgressLocation}), игры и DNS активны"
                 : "Видео 4K, стримы, игры и защищённый DNS активны";
             SetSimplePowerVisual("on", "РАБОТАЕТ", "Свободный интернет", kickNote);
             BtnSimpleBackup.Content = "🌍  Смена региона (Psiphon)";
@@ -421,7 +430,7 @@ public partial class MainWindow : Window
             SetPill(DotGames, TxtStatusGames, gOk, gTot);
             SetPill(DotSites, TxtStatusSites, sOk, sTot);
             var kickTag = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
-                ? $" • Kick: {KickGeoBypassService.EgressLocation}"
+                ? $" • Geo: {KickGeoBypassService.EgressLocation}"
                 : "";
             TxtSimpleFooter.Text = (mOk == mTot && gOk == gTot && sOk == sTot)
                 ? $"Всё работает{kickTag} • обновлено в {DateTime.Now:HH:mm}"
@@ -448,13 +457,19 @@ public partial class MainWindow : Window
                 TxtKickBypassStatus.Text = msg;
                 if (_settings.SimpleMode) TxtSimpleFooter.Text = msg;
             });
-            var (ok, msg) = await KickGeoBypassService.StartAsync(_settings.PsiphonPath, prog);
+            var (ok, msg) = await KickGeoBypassService.StartAsync(
+                _settings.PsiphonPath,
+                prog,
+                default,
+                _settings.GeoBypassDomains,
+                _settings.ChainPsiphonViaWarpProxy,
+                _settings.WarpProxyPort);
             if (_settings.SimpleMode)
             {
                 if (ok && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation))
                 {
-                    TxtSimpleSubline.Text = $"4K, Twitch, Kick ({KickGeoBypassService.EgressLocation}/VOD), игры и DNS активны";
-                    TxtSimpleFooter.Text = $"Всё работает • Kick: {KickGeoBypassService.EgressLocation} • обновлено в {DateTime.Now:HH:mm}";
+                    TxtSimpleSubline.Text = $"4K, Twitch, Kick, Miro, AI ({KickGeoBypassService.EgressLocation}), игры и DNS активны";
+                    TxtSimpleFooter.Text = $"Всё работает • Geo: {KickGeoBypassService.EgressLocation} • обновлено в {DateTime.Now:HH:mm}";
                 }
                 else
                 {
@@ -555,8 +570,14 @@ public partial class MainWindow : Window
                     _kickAutoStartInFlight = true;
                     try
                     {
-                        SetSimplePowerVisual("busy", "KICK...", "Подключаю гео-обход Kick...", "Встроенный Psiphon только для kick.com (~6 сек)");
-                        var (kickOk, kickMsg) = await KickGeoBypassService.StartAsync(_settings.PsiphonPath, prog);
+                        SetSimplePowerVisual("busy", "GEO...", "Подключаю Smart Geo-Bypass...", "Kick, Miro, OpenAI, Claude (~3–7 сек)");
+                        var (kickOk, kickMsg) = await KickGeoBypassService.StartAsync(
+                            _settings.PsiphonPath,
+                            prog,
+                            default,
+                            _settings.GeoBypassDomains,
+                            _settings.ChainPsiphonViaWarpProxy,
+                            _settings.WarpProxyPort);
                         if (!kickOk) Log(kickMsg);
                     }
                     finally { _kickAutoStartInFlight = false; }
@@ -665,6 +686,7 @@ public partial class MainWindow : Window
 
     private async void BtnSimpleRefresh_Click(object sender, RoutedEventArgs e)
     {
+        if (!KickGeoBypassService.IsRunning) _kickAutoStartAttempted = false;
         await RefreshSimpleAsync(runProbes: true);
     }
 
@@ -1640,23 +1662,51 @@ public partial class MainWindow : Window
     private void ChkAutoKickBypass_Click(object sender, RoutedEventArgs e)
     {
         _settings.AutoKickGeoBypass = ChkAutoKickBypass.IsChecked == true;
+        _settings.ChainPsiphonViaWarpProxy = ChkChainWarpPsiphon.IsChecked == true;
         ConfigService.Save(_settings);
-        Log(_settings.AutoKickGeoBypass
-            ? "Автоматический гео-обход Kick (Smart Split-PAC) включён."
-            : "Автоматический гео-обход Kick выключен.");
+        Log($"Smart Geo-Bypass: автозапуск={(_settings.AutoKickGeoBypass ? "вкл" : "выкл")}, WARP→Psiphon={(_settings.ChainPsiphonViaWarpProxy ? "вкл" : "выкл")}.");
+    }
+
+    private void BtnSaveGeoBypassDomains_Click(object sender, RoutedEventArgs e)
+    {
+        var parsed = KickGeoBypassService.NormalizeDomains(
+            TxtGeoBypassDomains.Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries));
+        _settings.GeoBypassDomains = parsed.ToList();
+        TxtGeoBypassDomains.Text = string.Join("\r\n", parsed);
+        ConfigService.Save(_settings);
+        if (KickGeoBypassService.IsRunning)
+        {
+            KickGeoBypassService.UpdateDomainsLive(parsed);
+            TxtKickBypassStatus.Text = $"Обновлено на лету: {parsed.Length} доменов ({KickGeoBypassService.EgressLocation})";
+            Log(TxtKickBypassStatus.Text);
+        }
+        else
+        {
+            Log($"Сохранено доменов Smart Geo-Bypass: {parsed.Length}. Нажмите «▶ Включить».");
+        }
     }
 
     private async void BtnKickStart_Click(object sender, RoutedEventArgs e)
     {
+        _settings.ChainPsiphonViaWarpProxy = ChkChainWarpPsiphon.IsChecked == true;
+        _settings.GeoBypassDomains = KickGeoBypassService.NormalizeDomains(
+            TxtGeoBypassDomains.Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)).ToList();
+        ConfigService.Save(_settings);
         var prog = new Progress<string>(msg =>
         {
             TxtKickBypassStatus.Text = msg;
             Log(msg);
         });
-        var (ok, msg) = await KickGeoBypassService.StartAsync(_settings.PsiphonPath, prog);
+        var (ok, msg) = await KickGeoBypassService.StartAsync(
+            _settings.PsiphonPath,
+            prog,
+            default,
+            _settings.GeoBypassDomains,
+            _settings.ChainPsiphonViaWarpProxy,
+            _settings.WarpProxyPort);
         TxtKickBypassStatus.Text = msg;
         Log(msg);
-        if (!ok) MessageBox.Show(msg, "Kick гео-обход", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (!ok) MessageBox.Show(msg, "Smart Geo-Bypass", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void BtnKickStop_Click(object sender, RoutedEventArgs e)
@@ -1664,7 +1714,7 @@ public partial class MainWindow : Window
         _kickAutoStartAttempted = true;
         KickGeoBypassService.Stop();
         TxtKickBypassStatus.Text = "Остановлен";
-        Log("Kick гео-обход (Smart Split-PAC) остановлен.");
+        Log("Smart Geo-Bypass остановлен.");
     }
 
     private void BtnKickOpenExt_Click(object sender, RoutedEventArgs e)

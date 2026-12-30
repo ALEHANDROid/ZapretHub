@@ -155,7 +155,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
           <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.2 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.3 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
@@ -768,22 +768,27 @@
               </StackPanel>
             </Border>
 
-            <!-- Kick Geo-Bypass (Smart Split-PAC via embedded Psiphon) -->
+            <!-- Smart Geo-Bypass (Kick, Miro, OpenAI, Claude, etc. via Split-PAC) -->
             <Border Style="{StaticResource CardStyle}" Background="#13221C" BorderBrush="#10B981">
               <StackPanel>
                 <DockPanel Margin="0,0,0,8">
                   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Style="{StaticResource SuccessBtn}" Content="▶ Включить" Margin="0,0,8,0" Click="BtnKickStart_Click"/>
                     <Button Style="{StaticResource SecondaryBtn}" Content="⏹ Выключить" Margin="0,0,8,0" Click="BtnKickStop_Click"/>
-                    <Button Style="{StaticResource SecondaryBtn}" Content="📂 Расширение (Live)" ToolTip="Необязательное резервное расширение только для прямых трансляций без Psiphon" Click="BtnKickOpenExt_Click"/>
+                    <Button Style="{StaticResource SecondaryBtn}" Content="📂 Расширение (Live)" ToolTip="Необязательное резервное расширение только для прямых трансляций Kick без Psiphon" Click="BtnKickOpenExt_Click"/>
                   </StackPanel>
                   <StackPanel>
-                    <TextBlock Text="Kick без региональных ограничений (Smart Split-PAC)" FontSize="14.5" FontWeight="SemiBold"/>
+                    <TextBlock Text="Умный обход геоблоков (Kick, Miro, OpenAI, Claude и др.)" FontSize="14.5" FontWeight="SemiBold"/>
                     <TextBlock x:Name="TxtKickBypassStatus" Text="Остановлен" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
                   </StackPanel>
                 </DockPanel>
-                <CheckBox x:Name="ChkAutoKickBypass" Content="Автоматически включать при нажатии «ВКЛЮЧИТЬ» в простом режиме (стримы slots/casino и VOD)" IsChecked="True" Margin="0,0,0,4" Click="ChkAutoKickBypass_Click"/>
-                <TextBlock Text="Через встроенный Psiphon идут только метаданные (kick.com, www.kick.com, web.kick.com, api.kick.com, player.kick.com). Само видео 1080p60 (stream.kick.com, live-video.net), YouTube 4K, Twitch и все игры идут напрямую на полной скорости." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                <CheckBox x:Name="ChkAutoKickBypass" Content="Автоматически включать при нажатии «ВКЛЮЧИТЬ» в простом режиме" IsChecked="True" Margin="0,0,0,5" Click="ChkAutoKickBypass_Click"/>
+                <CheckBox x:Name="ChkChainWarpPsiphon" Content="Ускорять Psiphon через Cloudflare WARP Proxy (MASQUE h2 — старт ~3 сек мимо ТСПУ)" IsChecked="True" Margin="0,0,0,6" Click="ChkAutoKickBypass_Click"/>
+                <TextBlock Text="Домены через Smart Split-PAC (по одному на строку; видео 1080p60 Kick, YouTube 4K, Twitch, .ru и игры всегда напрямую):" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,4"/>
+                <TextBox x:Name="TxtGeoBypassDomains" Style="{StaticResource DarkTextBox}" FontFamily="Consolas" FontSize="11.5" AcceptsReturn="True" Height="96" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
+                <WrapPanel>
+                  <Button Style="{StaticResource PrimaryBtn}" Content="💾 Сохранить и применить список" Margin="0,0,8,0" Click="BtnSaveGeoBypassDomains_Click"/>
+                </WrapPanel>
               </StackPanel>
             </Border>
 

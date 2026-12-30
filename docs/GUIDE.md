@@ -1,4 +1,4 @@
-# Подробное руководство по настройке ZapretHub v1.5.2
+# Подробное руководство по настройке ZapretHub v1.5.3
 
 Полный справочник по **простому режиму** и **всем 8 вкладкам раздела «Расширенный»**: что делает каждая кнопка, какие режимы выбрать под игры / YouTube 4K / Twitch / Kick (`slots/casino`, VOD) и как диагностировать любые проблемы с ТСПУ, DNS и региональными ограничениями.
 
@@ -307,18 +307,13 @@
 
 ![Вкладка Спасение — Kick Smart Split-PAC, Psiphon и подписки](images/09b-rescue-middle.png)
 
-### Kick без региональных ограничений (Smart Split-PAC)
-Решает проблему **«Контент недоступен в вашем регионе»** на `kick.com` — как для **прямых трансляций (`slots/casino`)**, так и для **записей VOD** (`/videos/<uuid>`).
+### Умный обход геоблоков — Smart Geo-Bypass Split-PAC (Kick, Miro, OpenAI, Claude и др.)
+Снимает региональные ограничения для **`kick.com`** (стримы `slots/casino` и VOD), **`miro.com`**, **`openai.com` / `chatgpt.com` / `api.openai.com`**, **`claude.ai` / `anthropic.com`** *(включая обход `0.0.0.0`-заглушки DNS!)*, **`gemini.google.com`**, **`aistudio.google.com`**, **`notebooklm.google.com`**, **`perplexity.ai`**, **`grok.com`**, **`cursor.com`**, **`elevenlabs.io`**, **`deepl.com`**, **`notion.so`**, **`canva.com`**, **`linear.app`**, **`spotify.com`**, **`patreon.com`**, **`netflix.com`**, **`instagram.com`**, **`threads.net`**, **`facebook.com`** — и любых других доменов, которые вы добавите в список.
 
-**Почему обычный `zapret2` и DNS здесь бессильны:** Kick проверяет страну на стороне **Cloudflare (`CF-IPCountry: RU`)** и переписывает страницу на `/guest.RU.next/...` ещё до отправки HTML.
-
-**Как это решает ZapretHub (без сторонних серверов и замедления сети):**
-1. Запускает встроенный официальный **`core\psiphon3.exe`** свёрнутым с `SkipProxySettings=1` на локальных портах (`18081` HTTP / `18082` SOCKS5).
-2. Ждёт реальный не-RU выход (проверка через `cdn-cgi/trace`, обычно ~6–7 сек).
-3. Поднимает локальный PAC-сервер только на `127.0.0.1` (`AutoConfigURL = http://127.0.0.1:<port>/zaprethub.pac?...`) и уведомляет все браузеры (`InternetSetOptionW` — работает в Chrome, Edge и Яндекс.Браузере без перезапуска).
-4. Через Psiphon идут **только 5 доменов метаданных**: `kick.com`, `www.kick.com`, `web.kick.com`, `api.kick.com`, `player.kick.com`.
-5. **Всё остальное идёт напрямую на полной скорости:** само видео **`1080p60`** (`stream.kick.com`, `*.live-video.net`), картинки (`files.kick.com`, `assets.kick.com`), YouTube 4K, Twitch, Discord, Marathon, BF6, Fortnite, Roblox и российские сайты!
-6. При выключении/выходе (или если Psiphon закрыт вручную) `AutoConfigURL` и исходные параметры `HKCU\Software\Psiphon3` автоматически восстанавливаются. При аварийном выключении ПК «залипший» `zaprethub.pac` чистится при следующем запуске ZapretHub.
+**Ускорение `WARP Proxy (MASQUE h2) → Psiphon` (~3 секунды мимо ТСПУ):**
+- Если на ПК установлен Cloudflare WARP, ZapretHub автоматически использует его локальный `mode=proxy` (`127.0.0.1:40000`, без TUN-адаптера и без конфликтов с `zapret2`/играми) как `SSHParentProxyHost` для встроенного Psiphon — подключение происходит за **~3 секунды** даже там, где ТСПУ обрывает прямой Psiphon.
+- Все игровые серверы, `.ru`/`.su`, YouTube 4K, Twitch, Discord и само видео **`1080p60`** (`stream.kick.com`, `*.live-video.net`) всегда идут **`DIRECT`** напрямую на полной скорости!
+- Список доменов редактируется прямо в карточке на вкладке *Спасение* и применяется **на лету** кнопкой **«Сохранить и применить список»**.
 
 **Кнопки карточки:**
 - **Чекбокс автозапуска** — по умолчанию включён (поднимается сам вместе с кнопкой «ВКЛЮЧИТЬ» в простом режиме).

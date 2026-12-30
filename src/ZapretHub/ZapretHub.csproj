@@ -16,7 +16,7 @@
     <DebugType>none</DebugType>
     <AssemblyName>ZapretHub</AssemblyName>
     <RootNamespace>ZapretHub</RootNamespace>
-    <Version>1.5.2</Version>
+    <Version>1.5.3</Version>
     <Authors>ZapretHub</Authors>
     <Description>Лёгкий автономный центр обхода блокировок для Windows</Description>
   </PropertyGroup>
