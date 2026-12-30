@@ -117,7 +117,7 @@ public partial class MainWindow : Window
                     _ = AutoEnsureKickBypassAsync();
                 }
             }
-            if (_settings.StartMinimized)
+            if (_settings.StartMinimized || App.StartMinimizedArg)
             {
                 Hide();
             }
@@ -136,6 +136,14 @@ public partial class MainWindow : Window
     {
         ChkMinToTray.IsChecked = _settings.MinimizeToTray;
         ChkStartMin.IsChecked = _settings.StartMinimized;
+        var autostartOn = InstallService.IsAutostartEnabled();
+        ChkAutostart.IsChecked = autostartOn;
+        ChkSimpleAutostart.IsChecked = autostartOn;
+        var isInstalled = InstallService.IsInstalled;
+        BtnSimpleInstall.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
+        TxtSimpleInstallSep.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
+        BtnAdvInstallPc.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
+        BtnAdvUninstallPc.Visibility = isInstalled ? Visibility.Visible : Visibility.Collapsed;
         ChkHubAutoCheck.IsChecked = _settings.AutoCheckZapretUpdates;
         ChkHubAutoInstall.IsChecked = _settings.AutoUpdateZapretCore;
         ChkAppAutoCheck.IsChecked = _settings.AutoCheckAppUpdates;
@@ -315,9 +323,9 @@ public partial class MainWindow : Window
             SimpleRoot.Visibility = Visibility.Visible;
             ResizeMode = ResizeMode.CanMinimize;
             MinWidth = 450;
-            MinHeight = 670;
+            MinHeight = 700;
             Width = 460;
-            Height = 690;
+            Height = 720;
             Title = "ZapretHub";
         }
         else
@@ -814,8 +822,8 @@ public partial class MainWindow : Window
     {
         var dir = _settings.ZapretDir;
         var customVpn = _settings.CustomVpnPath;
-        var portableTag = ConfigService.IsPortableMode ? "  •  Автономный режим" : "";
-        TxtHeaderSub.Text = $"Папка zapret2: {dir}{portableTag}";
+        var modeTag = InstallService.IsInstalled ? "  •  Установлен" : (ConfigService.IsPortableMode ? "  •  Автономный режим" : "");
+        TxtHeaderSub.Text = $"Папка zapret2: {dir}{modeTag}";
         TxtZapretDir.Text = dir;
 
         // Offload disk/SCM/regex work and run WARP CLI queries concurrently off the UI thread
@@ -1072,6 +1080,102 @@ public partial class MainWindow : Window
         _settings.MinimizeToTray = ChkMinToTray.IsChecked == true;
         _settings.StartMinimized = ChkStartMin.IsChecked == true;
         ConfigService.Save(_settings);
+    }
+
+    private void ChkAutostart_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = sender == ChkSimpleAutostart
+            ? ChkSimpleAutostart.IsChecked == true
+            : ChkAutostart.IsChecked == true;
+        try
+        {
+            InstallService.SetAutostart(enabled);
+            ChkAutostart.IsChecked = enabled;
+            ChkSimpleAutostart.IsChecked = enabled;
+            Log(enabled
+                ? "Автозапуск с Windows включён (тихий старт в трей без UAC)."
+                : "Автозапуск с Windows выключен.");
+        }
+        catch (Exception ex)
+        {
+            var actual = InstallService.IsAutostartEnabled();
+            ChkAutostart.IsChecked = actual;
+            ChkSimpleAutostart.IsChecked = actual;
+            MessageBox.Show($"Не удалось изменить автозапуск: {ex.Message}", "Автозапуск", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void BtnInstallPc_Click(object sender, RoutedEventArgs e)
+    {
+        if (InstallService.IsInstalled)
+        {
+            MessageBox.Show("Эта копия ZapretHub уже установлена в Program Files\\ZapretHub.", "Установка", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var autostart = ChkSimpleAutostart.IsChecked == true;
+        var msgText =
+            "Установить полноценную версию ZapretHub на ПК?\n\n" +
+            $"• Папка: {InstallService.DefaultInstallDir}\n" +
+            "• Настройки и ключи перенесутся в %LocalAppData%\\ZapretHub\\\n" +
+            "• Создадутся ярлыки в меню «Пуск» и на Рабочем столе\n" +
+            "• Добавится запись удаления в «Приложения и возможности»\n" +
+            "• Службы zapret / WinDivert автоматически перепривяжутся\n" +
+            $"• Автозапуск с Windows: {(autostart ? "включить" : "не включать")} (можно поменять в любой момент)\n\n" +
+            "После установки запустится установленная копия, а portable-окно закроется.";
+        if (MessageBox.Show(msgText, "Установка ZapretHub на ПК", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        if (!ZapretServiceManager.IsAdministrator())
+        {
+            try
+            {
+                InstallService.LaunchElevatedInstall(createDesktopShortcut: true, enableAutostart: autostart);
+                ExitApp();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Не удалось запустить установку от имени администратора: {ex.Message}", "Установка", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return;
+        }
+
+        BtnSimpleInstall.IsEnabled = false;
+        BtnAdvInstallPc.IsEnabled = false;
+        try
+        {
+            var prog = new Progress<string>(msg =>
+            {
+                TxtSimpleFooter.Text = msg;
+                Log(msg);
+            });
+            var (ok, resMsg) = await InstallService.InstallFromCurrentAsync(createDesktopShortcut: true, enableAutostart: autostart, prog);
+            if (ok)
+            {
+                ExitApp();
+            }
+            else
+            {
+                MessageBox.Show(resMsg, "Ошибка установки", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            BtnSimpleInstall.IsEnabled = true;
+            BtnAdvInstallPc.IsEnabled = true;
+        }
+    }
+
+    private void BtnUninstallPc_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            InstallService.LaunchElevatedUninstall(quiet: false);
+            ExitApp();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Не удалось запустить удаление: {ex.Message}", "Удаление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void BtnSvcStart_Click(object sender, RoutedEventArgs e)
@@ -1419,6 +1523,8 @@ public partial class MainWindow : Window
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
+
+            if (InstallService.IsInstalled && !EnsureAdminForAction()) return;
 
             var prog = new Progress<string>(msg =>
             {

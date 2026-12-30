@@ -21,6 +21,7 @@ public partial class App : System.Windows.Application
 
     public static event Action? ShowWindowRequested;
     public static event Action? ExitRequested;
+    public static bool StartMinimizedArg { get; private set; }
 
     public App()
     {
@@ -42,6 +43,62 @@ public partial class App : System.Windows.Application
                 }
                 catch { }
             }
+        }
+
+        // Handle --minimized (used by Windows login autostart)
+        StartMinimizedArg = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+
+        // Handle --install / --uninstall headless modes before single-instance locking
+        var isInstall = e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase));
+        var isUninstall = e.Args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase));
+        if (isInstall)
+        {
+            var desktop = e.Args.Any(a => a.Equals("--desktop", StringComparison.OrdinalIgnoreCase));
+            var autostart = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+            if (!ZapretServiceManager.IsAdministrator())
+            {
+                try { InstallService.LaunchElevatedInstall(desktop, autostart); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "Установка ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning); }
+                Shutdown(0);
+                return;
+            }
+            var (ok, msg) = Task.Run(() => InstallService.InstallFromCurrentAsync(desktop, autostart)).GetAwaiter().GetResult();
+            if (!ok)
+                MessageBox.Show(msg, "Ошибка установки", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+        if (isUninstall)
+        {
+            var quiet = e.Args.Any(a => a.Equals("--quiet", StringComparison.OrdinalIgnoreCase));
+            if (!ZapretServiceManager.IsAdministrator())
+            {
+                try { InstallService.LaunchElevatedUninstall(quiet); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "Удаление ZapretHub", MessageBoxButton.OK, MessageBoxImage.Warning); }
+                Shutdown(0);
+                return;
+            }
+            bool removeData = false;
+            if (!quiet)
+            {
+                var confirm = MessageBox.Show(
+                    "Удалить ZapretHub с компьютера (службы zapret/WinDivert, автозапуск, ярлыки и папку Program Files\\ZapretHub)?",
+                    "Удаление ZapretHub",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes) { Shutdown(0); return; }
+                var dataConfirm = MessageBox.Show(
+                    "Также удалить пользовательские настройки и ключи в %LocalAppData%\\ZapretHub?",
+                    "Удаление данных ZapretHub",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                removeData = dataConfirm == MessageBoxResult.Yes;
+            }
+            var (ok, msg) = Task.Run(() => InstallService.UninstallAsync(removeData, quiet)).GetAwaiter().GetResult();
+            if (!quiet)
+                MessageBox.Show(msg, ok ? "Удаление ZapretHub" : "Ошибка удаления", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Error);
+            Shutdown(ok ? 0 : 1);
+            return;
         }
 
         var isAdmin = ZapretServiceManager.IsAdministrator();

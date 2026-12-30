@@ -24,7 +24,9 @@ public static class ConfigService
 
     public static string EmbeddedUsquePath => Path.Combine(AppBaseDir, "core", "usque.exe");
 
-    public static bool IsPortableMode => File.Exists(Path.Combine(EmbeddedZapretDir, "bin", "winws2.exe"));
+    public static bool IsInstalledMode => InstallService.IsInstalled;
+
+    public static bool IsPortableMode => !IsInstalledMode && File.Exists(Path.Combine(EmbeddedZapretDir, "bin", "winws2.exe"));
 
     public static string AppDataDir
     {

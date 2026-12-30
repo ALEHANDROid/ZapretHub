@@ -30,7 +30,7 @@ public static class AppUpdaterService
     public static string GetCurrentVersion()
     {
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        if (ver == null) return "1.5.7";
+        if (ver == null) return "1.6.0";
         return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
     }
 

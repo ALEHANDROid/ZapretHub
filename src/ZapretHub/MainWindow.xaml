@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ZapretHub"
         Icon="pack://application:,,,/Assets/ZapretHub.ico"
-        Width="460" Height="690" MinWidth="450" MinHeight="670"
+        Width="460" Height="720" MinWidth="450" MinHeight="700"
         ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}">
@@ -122,8 +122,15 @@
           <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="🛠  Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
           <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="🌍  Смена региона (Psiphon)" ToolTip="Для стримов и сайтов с жёстким ограничением по стране (например, slots/casino)" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
 
-          <!-- Thin Feedback Row -->
+          <!-- Thin Install & Autostart Row -->
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+            <CheckBox x:Name="ChkSimpleAutostart" Content="Автозапуск с Windows" FontSize="11.5" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Click="ChkAutostart_Click"/>
+            <TextBlock x:Name="TxtSimpleInstallSep" Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="8,0"/>
+            <Button x:Name="BtnSimpleInstall" Content="⬇ Установить на ПК" ToolTip="Полноценная установка в Program Files\ZapretHub с переносом настроек, ярлыками и удалением через Windows" Background="Transparent" BorderThickness="0" Foreground="#60A5FA" FontSize="11.5" Padding="4,2" Cursor="Hand" Click="BtnInstallPc_Click"/>
+          </StackPanel>
+
+          <!-- Thin Feedback Row -->
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
             <Button x:Name="BtnSimpleCopyReport" Content="📋 Отчёт" ToolTip="Скопировать обезличенный отчёт (без IP, путей и ключей)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnCopyAnonReport_Click"/>
             <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
             <Button x:Name="BtnSimpleReportIssue" Content="🐞 Ошибка" ToolTip="Сообщить об ошибке или проблеме с игрой/сайтом (GitHub Issues)" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Padding="6,2" Cursor="Hand" Click="BtnReportIssue_Click"/>
@@ -163,8 +170,11 @@
 
         <StackPanel DockPanel.Dock="Bottom" Margin="16,8,16,14">
           <CheckBox x:Name="ChkMinToTray" Content="Сворачивать в трей" IsChecked="True" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
-          <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,10" Click="ChkTrayOpt_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.5.7 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <CheckBox x:Name="ChkStartMin" Content="Запускать свёрнутым" Margin="0,0,0,6" Click="ChkTrayOpt_Click"/>
+          <CheckBox x:Name="ChkAutostart" Content="Автозапуск с Windows" Margin="0,0,0,8" Click="ChkAutostart_Click"/>
+          <Button x:Name="BtnAdvInstallPc" Style="{StaticResource SecondaryBtn}" Content="⬇ Установить на ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Click="BtnInstallPc_Click"/>
+          <Button x:Name="BtnAdvUninstallPc" Style="{StaticResource SecondaryBtn}" Content="🗑 Удалить с ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed" Click="BtnUninstallPc_Click"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.6.0 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">
