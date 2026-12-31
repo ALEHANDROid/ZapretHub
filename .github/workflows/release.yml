@@ -7,15 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v1.7.0)'
-        required: true
+        description: 'Release version tag (e.g. v1.7.0)'
+        required: false
         default: ''
 
 permissions:
   contents: write
-
-env:
-  RELEASE_VERSION: ${{ github.event.inputs.version || github.ref_name }}
 
 jobs:
   ###############################################################################
@@ -38,7 +35,7 @@ jobs:
         id: set-version
         shell: pwsh
         run: |
-          $ver = "${{ env.RELEASE_VERSION }}".TrimStart('v')
+          $ver = "${{ github.ref_name }}".TrimStart('v')
           echo "version=$ver" >> $GITHUB_ENV
           echo "version=$ver" >> $GITHUB_OUTPUT
 
@@ -282,9 +279,6 @@ jobs:
         with:
           path: release_artifacts
 
-      - name: List downloaded artifacts
-        run: find release_artifacts -type f -exec ls -lh {} \;
-
       - name: Verify checksums before publishing
         run: |
           set -euo pipefail
@@ -294,58 +288,46 @@ jobs:
           sha256sum -c ZapretHub-Android.apk.sha256
           sha256sum -c ZapretHub-Android-arm64-v8a.apk.sha256
 
-      - name: Delete existing release if present (idempotent)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          gh release delete "${{ env.RELEASE_VERSION }}" --yes 2>/dev/null || true
-          gh release delete "${{ env.RELEASE_VERSION }}" --cleanup-tag 2>/dev/null || true
-
       - name: Create GitHub Release (Windows + Android)
+        uses: softprops/action-gh-release@v2
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ZapretHub ${{ github.ref_name }}
+          body: |
+            ## 🚀 ZapretHub ${{ github.ref_name }}
 
-          RELEASE_NOTES=$(cat <<'EOF'
-## 🚀 ZapretHub ${{ env.RELEASE_VERSION }}
+            Единый релиз для Windows и Android — обход DPI/ТСПУ, DNS-перехвата и региональных блокировок игр в 1 клик.
 
-Единый релиз для Windows и Android — обход DPI/ТСПУ, DNS-перехвата и региональных блокировок игр в 1 клик.
+            ### 🪟 Windows (.NET 10, WPF, single-file)
+            - `ZapretHub.exe` — самодостаточный бинарник для win-x64
+            - `ZapretHub.exe.sha256` — контрольная сумма SHA-256
 
-### 🪟 Windows (`.NET 10`, WPF, single-file)
-- `ZapretHub.exe` — самодостаточный бинарник для win-x64
-- `ZapretHub.exe.sha256` — контрольная сумма SHA-256
+            ### 📱 Android (Kotlin, VpnService, без root)
+            - `ZapretHub-Android.apk` — универсальный APK
+            - `ZapretHub-Android-arm64-v8a.apk` — компактный APK только для arm64-v8a (~33 МБ)
+            - `*.sha256` — контрольные суммы для каждого APK
 
-### 📱 Android (Kotlin, VpnService, без root)
-- `ZapretHub-Android.apk` — универсальный APK
-- `ZapretHub-Android-arm64-v8a.apk` — компактный APK только для arm64-v8a (~33 МБ)
-- `*.sha256` — контрольные суммы для каждого APK
+            ### 🔐 Безопасность
+            - Все бинарники проверяются по SHA-256 перед публикацией
+            - В Git и релизах исключены пользовательские данные, логи, локальные пути и IP
 
-### 🔐 Безопасность
-- Все бинарники подписаны и проверяются по SHA-256 перед публикацией
-- В Git и релизах исключены пользовательские данные, логи, локальные пути и IP
+            ### 📦 Установка
+            1. Скачайте нужный файл из раздела "Assets" ниже
+            2. Windows: запустите `ZapretHub.exe` (первый запуск требует прав администратора)
+            3. Android: установите APK, выдайте разрешение VPN, нажмите "ВКЛЮЧИТЬ"
 
-### 📦 Установка
-1. Скачайте нужный файл из раздела "Assets" ниже
-2. Windows: запустите `ZapretHub.exe` (первый запуск требует прав администратора)
-3. Android: установите APK, выдайте разрешение VPN, нажмите "ВКЛЮЧИТЬ"
-
-### 🐛 Обратная связь
-Сообщения об ошибках и предложения — в [GitHub Issues](https://github.com/ALEHANDROid/ZapretHub/issues).
-EOF
-)
-
-          gh release create "${{ env.RELEASE_VERSION }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --latest=true \
-            --title "ZapretHub ${{ env.RELEASE_VERSION }}" \
-            --notes "$RELEASE_NOTES" \
-            release_artifacts/zaprethub-windows/ZapretHub.exe \
-            release_artifacts/zaprethub-windows/ZapretHub.exe.sha256 \
-            release_artifacts/zaprethub-android/ZapretHub-Android.apk \
-            release_artifacts/zaprethub-android/ZapretHub-Android.apk.sha256 \
-            release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk \
-            release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk.sha256 \
+            ### 🐛 Обратная связь
+            Сообщения об ошибках и предложения — в [GitHub Issues](https://github.com/ALEHANDROid/ZapretHub/issues).
+          files: |
+            release_artifacts/zaprethub-windows/ZapretHub.exe
+            release_artifacts/zaprethub-windows/ZapretHub.exe.sha256
+            release_artifacts/zaprethub-android/ZapretHub-Android.apk
+            release_artifacts/zaprethub-android/ZapretHub-Android.apk.sha256
+            release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk
+            release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk.sha256
             release_artifacts/zaprethub-android/build.txt
+          replace: true
+          draft: false
+          prerelease: false
