@@ -161,15 +161,21 @@ jobs:
           curl --retry 4 --retry-connrefused -fsS http://127.0.0.1:18888/segment.bin -o /dev/null
 
       - name: Check Android startup, TUN traffic and restart on API 35
+        timeout-minutes: 10
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           script: |
+            adb push tests/AndroidChecks/request-segment.sh /data/local/tmp/zh-request-segment.sh
             adb install -r android/app/build/outputs/apk/debug/app-x86_64-debug.apk
             adb shell pm grant io.github.alehandroid.zaprethub.debug android.permission.POST_NOTIFICATIONS
             adb shell appops set io.github.alehandroid.zaprethub.debug ACTIVATE_VPN allow
             gradle -p android connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.testVpn=true -Pandroid.testInstrumentationRunnerArguments.testMedia=true --no-daemon
+
+      - name: Show test server requests
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/zh-media.log" || cat "$RUNNER_TEMP/zh-media.log"
 
       - name: Collect emulator test results
         if: always()

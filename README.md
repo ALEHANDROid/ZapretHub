@@ -16,35 +16,34 @@
 
 | Платформа | Сборка | Файлы |
 |---|---|---|
-| Windows 10 и 11, x64 | Стабильная · 1.7.0 | [EXE](https://github.com/ALEHANDROid/ZapretHub/releases/download/v1.7.0/ZapretHub.exe) |
-| Windows 10 и 11, x64 | Общий выпуск · 1.7.1 Preview | [EXE](https://github.com/ALEHANDROid/ZapretHub/releases/download/v1.7.1/ZapretHub.exe) · [ZIP](https://github.com/ALEHANDROid/ZapretHub/releases/download/v1.7.1/ZapretHub-Portable.zip) |
-| Android 10 и новее | Общий выпуск · 1.7.1 Preview | [Универсальный APK](https://github.com/ALEHANDROid/ZapretHub/releases/download/v1.7.1/ZapretHub-Android-debug.apk) |
+| Windows 10 и 11, x64 | 1.7.3 | [EXE](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub.exe) · [ZIP](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Portable.zip) |
+| Android 10 и новее | 1.7.3 | [Универсальный APK](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android.apk) · [APK для ARM64](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android-arm64-v8a.apk) |
 
-[Все выпуски](https://github.com/ALEHANDROid/ZapretHub/releases) · [Состав и контрольные суммы 1.7.1](https://github.com/ALEHANDROid/ZapretHub/releases/tag/v1.7.1)
+[Все выпуски](https://github.com/ALEHANDROid/ZapretHub/releases) · [Состав и контрольные суммы](https://github.com/ALEHANDROid/ZapretHub/releases/latest)
 
 > [!IMPORTANT]
-> **Windows.** ZIP версии 1.7.1 содержит тот же EXE со встроенной средой .NET. Для работы с zapret2 нужна отдельная папка с ядром. Если у вас уже есть полная portable-сборка, сохраните её папки и настройки при обновлении.
+> **Windows.** ZIP содержит тот же EXE со встроенной средой .NET. Для работы с zapret2 нужна отдельная папка с ядром. При обновлении сохраните папки сетевых компонентов и настройки.
 >
-> **Android.** APK версии 1.7.1 подписан тестовым ключом. Он устанавливается отдельно от основного приложения. При несовпадении подписей двух тестовых сборок сохраните настройки перед удалением старой версии.
+> **Android.** С версии 1.7.2 APK подписаны постоянным ключом. Для большинства устройств подойдёт универсальная сборка. Если Android отклоняет обновление старого APK из-за другой подписи, сохраните настройки и удалите старую версию. Отдельно установленный Debug можно оставить выключенным.
 
 ## Первый запуск
 
 <table>
 <tr>
-<td width="35%" align="center"><img src="docs/images/01-simple.png" width="270" alt="Главное окно ZapretHub в простом режиме"></td>
+<td width="35%" align="center"><img src="docs/images/00-first-run.png" width="270" alt="Первый запуск ZapretHub без папки zapret2"></td>
 <td valign="top">
 
 ### Windows
 
 1. Сохраните EXE в отдельную папку, запустите и подтвердите запрос прав администратора.
-2. Если приложение не нашло ядро, укажите папку [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) с файлом <code>bin\winws2.exe</code>.
+2. Если появится «Настройка zapret2», распакуйте [архив ядра](https://github.com/Flowseal/zapret-discord-youtube/releases/latest). Нажмите **Выбрать папку** и укажите каталог, в котором находится <code>bin\winws2.exe</code>.
 3. В простом режиме нажмите **Включить**. Для проверки DNS, стратегий и исключений откройте **Расширенный**.
 
 ### Android
 
 1. Установите APK и отключите другие VPN.
 2. Нажмите **Включить** и подтвердите системный запрос VPN. Root не требуется.
-3. Проверьте DNS и HTTPS на главном экране. Если подключение прервалось, откройте приложение снова и нажмите **Поделиться отчётом**.
+3. Если пропадают превью или видео, нажмите **Проверить сеть**. Приложение проверит DNS и загрузку 64 КБ через VPN. Для обратной связи нажмите **Поделиться отчётом**.
 
 </td>
 </tr>
@@ -56,7 +55,7 @@
 |---|---|---|
 | Подключение | Профили zapret2, управление службами и запуск из трея | Локальный VPN, выбор режима и плитка быстрых настроек |
 | Маршрутизация | Списки доменов и IP, игровые профили, системный прокси | Выбор приложений, исключения и SmartDNS |
-| Диагностика | Проверка DNS, конфликтов служб и пересечений списков | Проверка DNS и HTTPS, скорость, длительность сеанса и отчёт о запуске |
+| Диагностика | Проверка DNS, конфликтов служб и пересечений списков | DNS, HTTPS, контрольная загрузка, скорость и отчёт о подключении |
 
 Результат зависит от сети, настроек DNS и доступности выбранного сервиса. Внешние компоненты Windows подключаются отдельно. Список поддерживаемых режимов и ограничения Android приведены в [мобильном руководстве](android/README.md).
 
@@ -81,7 +80,7 @@ dotnet run --project tests/WindowsChecks -c Release
 dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
-[Проверки Windows](tests/WindowsChecks/Program.cs) охватывают память, системные ресурсы, обработку настроек и переключение режимов WPF. [Android CI](.github/workflows/android.yml) собирает нативные модули, запускает тесты на JVM и эмуляторе и проверяет проект через Lint.
+[Тесты Windows](tests/WindowsChecks/Program.cs) проверяют память, системные ресурсы, настройки и переключение режимов WPF. На чистом профиле CI [запускает готовый EXE](tests/WindowsChecks/CheckPublished.ps1) без ядра и проверяет доступность главной кнопки. [Android CI](.github/workflows/android.yml) проверяет передачу данных, собирает нативные модули, запускает тесты на JVM и эмуляторе и выполняет Lint.
 
 Обе платформы используют общий тег версии. [Стабильная публикация](.github/workflows/release.yml) требует подписанных APK. [Предварительная публикация](.github/workflows/joint-preview.yml) проверяет, что сборки Windows и Android получены из одного коммита.
 

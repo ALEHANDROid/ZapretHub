@@ -14,6 +14,10 @@ on:
 env:
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
+concurrency:
+  group: joint-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -320,7 +324,17 @@ jobs:
         with:
           path: release_artifacts
 
-      - name: Create GitHub Release (Windows + Android)
+      - name: Verify the complete Windows and Android bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release_artifacts/zaprethub-windows && sha256sum -c ZapretHub.exe.sha256 ZapretHub-Portable.zip.sha256 &&
+            unzip -p ZapretHub-Portable.zip ZapretHub.exe | cmp - ZapretHub.exe)
+          (cd release_artifacts/zaprethub-android && sha256sum -c ZapretHub-Android.apk.sha256 ZapretHub-Android-arm64-v8a.apk.sha256 &&
+            grep -Fx "commit=$(git rev-parse HEAD)" build.txt)
+
+      - name: Upload both platforms to one draft
+        id: draft
         uses: softprops/action-gh-release@v2
         env:
           GH_TOKEN: ${{ github.token }}
@@ -329,7 +343,9 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ZapretHub ${{ needs.build-windows.outputs.version }} · Windows + Android
           body: |
-            Android теперь проверяет запуск VPN перед показом подключения и отображает результаты проверки DNS и HTTPS. В Windows исправлено накопление объектов синхронизации при отмене операций и обработка настроек и URL.
+            **Windows** открывается без установленного ядра. Исправлена ошибка конструктора `ZapretHub.MainWindow` при первом запуске. Выбрать папку zapret2 можно прямо на главном экране.
+
+            **Android** учитывает тип подключения при загрузке медиа, объединяет повторные DNS-запросы и запоминает доступный DNS-сервер на время сеанса. Если превью или видео не загружаются, нажмите **Проверить сеть**. Приложение проверит загрузку 64 КБ с GitHub через VPN и покажет этап сбоя.
 
             **Переход с тестовых APK.** Начиная с 1.7.2 используется постоянная подпись. Перед удалением старой версии сохраните настройки. Если Android сообщает о несовместимой подписи, удалите старую установку и установите новый APK. Отдельную версию Debug достаточно отключить.
 
@@ -346,8 +362,8 @@ jobs:
 
             ### Установка
 
-            - **Windows 10 и 11.** Скачайте EXE или распакуйте ZIP с тем же файлом. Ядро zapret2 устанавливается отдельно. Подтвердите запрос прав администратора.
-            - **Android.** Выберите один APK и подтвердите запрос VPN при подключении.
+            - **Windows 10 и 11.** Замените EXE, сохранив папки настроек и сетевых компонентов. При первом запуске распакуйте [ядро zapret2](https://github.com/Flowseal/zapret-discord-youtube/releases/latest) и нажмите **Выбрать папку**. Укажите каталог, содержащий `bin\winws2.exe`.
+            - **Android.** Установите один APK поверх стабильной версии 1.7.2. Если архитектура устройства неизвестна, подойдёт универсальная сборка.
 
             [Windows](https://github.com/${{ github.repository }}/blob/main/docs/GUIDE.md) · [Android и лицензии](https://github.com/${{ github.repository }}/blob/main/android/README.md) · [Сообщить об ошибке](https://github.com/${{ github.repository }}/issues/new/choose)
           files: |
@@ -359,5 +375,22 @@ jobs:
             release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk
             release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk.sha256
             release_artifacts/zaprethub-android/build.txt
-          draft: false
+          draft: true
           prerelease: false
+
+      - name: Publish only after GitHub has all nine verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          gh api "$endpoint" > uploaded.json
+          jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.assets | length == 9)' uploaded.json
+          for file in release_artifacts/zaprethub-{windows,android}/*; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$hash" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' uploaded.json
+          done
+          gh api --method PATCH "$endpoint" -F draft=false --jq .html_url

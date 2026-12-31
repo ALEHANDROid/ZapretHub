@@ -2,7 +2,6 @@ package io.github.alehandroid.zaprethub
 
 import android.content.Intent
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ActivityScenario
@@ -23,6 +22,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class StartupTest {
@@ -33,23 +34,18 @@ class StartupTest {
     private fun checkMediaTransfer() {
         val before = ZapretVpnService.transferredBytes()
         val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
-        if (Build.VERSION.SDK_INT < 34) error("The host fixture requires an API 34+ emulator")
-        val pipes = shell.executeShellCommandRwe("toybox timeout 20 toybox nc -w 6 10.0.2.2 18888")
-        val bytes = ParcelFileDescriptor.AutoCloseInputStream(pipes[2]).use { errors ->
-            ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use { input ->
-                ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use { output ->
-                    output.write("GET /segment.bin HTTP/1.0\r\nHost: localhost\r\n\r\n".toByteArray())
-                    output.flush()
-                    input.readBytes()
-                }
-            }.also {
-                val detail = errors.bufferedReader().readText().trim()
-                check(detail.isEmpty()) { "Emulator HTTP client failed. $detail" }
-            }
+        val fd = shell.executeShellCommand("sh /data/local/tmp/zh-request-segment.sh")
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+            val response = FutureTask { input.readBytes() }
+            Thread(response, "emulator-transfer").apply { isDaemon = true }.start()
+            response.get(30, TimeUnit.SECONDS)
         }
         val size = 1024 * 1024
         val offset = bytes.size - size
-        check(offset in 16..4096) { "Unexpected media response length ${bytes.size}" }
+        check(offset in 16..4096) {
+            val error = if (bytes.size < 512) bytes.toString(Charsets.US_ASCII) else "truncated"
+            "Unexpected media response length ${bytes.size} ($error)"
+        }
         val header = String(bytes, 0, offset, Charsets.US_ASCII)
         check(header.contains(" 200 ") && header.endsWith("\r\n\r\n")) { "Bad HTTP response" }
         for (i in 0 until size) check(bytes[offset + i] == i.toByte()) { "Incorrect byte at $i" }

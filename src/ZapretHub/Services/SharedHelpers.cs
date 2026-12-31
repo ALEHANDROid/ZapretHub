@@ -246,7 +246,7 @@ public static partial class NetworkHelpers
         get
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver == null ? "1.7.2" : $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
+            return ver == null ? "0.0.0" : $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
         }
     }
 

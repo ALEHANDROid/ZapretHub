@@ -36,11 +36,20 @@
                 <ControlTemplate TargetType="Button">
                   <Border x:Name="pbd" Width="132" Height="132" CornerRadius="66" Background="#1B2538" BorderBrush="#475569" BorderThickness="2">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                      <TextBlock Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="35" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+                      <Grid Height="42" Margin="0,0,0,10">
+                        <TextBlock x:Name="powerGlyph" Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="35" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Path x:Name="folderGlyph" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Stroke="{TemplateBinding Foreground}" StrokeThickness="2.5" StrokeLineJoin="Round"
+                              Data="M 2,7 Q 2,4 5,4 L 15,4 20,9 35,9 Q 38,9 38,12 L 38,29 Q 38,32 35,32 L 5,32 Q 2,32 2,29 Z M 2,15 L 38,15"/>
+                      </Grid>
                       <ContentPresenter HorizontalAlignment="Center"/>
                     </StackPanel>
                   </Border>
                   <ControlTemplate.Triggers>
+                    <Trigger Property="Tag" Value="setup">
+                      <Setter TargetName="powerGlyph" Property="Visibility" Value="Collapsed"/>
+                      <Setter TargetName="folderGlyph" Property="Visibility" Value="Visible"/>
+                    </Trigger>
                     <Trigger Property="IsMouseOver" Value="True">
                       <Setter TargetName="pbd" Property="Background" Value="#24314A"/>
                     </Trigger>
@@ -179,7 +188,7 @@
           <CheckBox x:Name="ChkAutostart" Content="Автозапуск с Windows" Margin="0,0,0,8" Click="ChkAutostart_Click"/>
           <Button x:Name="BtnAdvInstallPc" Style="{StaticResource SecondaryBtn}" Content="⬇ Установить на ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Click="BtnInstallPc_Click"/>
           <Button x:Name="BtnAdvUninstallPc" Style="{StaticResource SecondaryBtn}" Content="🗑 Удалить с ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed" Click="BtnUninstallPc_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.7.2 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">

@@ -166,6 +166,7 @@ public partial class MainWindow : Window
 
     private void LoadInitialUi()
     {
+        TxtSidebarFoot.Text = $"v{NetworkHelpers.AppVersionString} • .NET 10 WPF";
         ChkMinToTray.IsChecked = _settings.MinimizeToTray;
         ChkStartMin.IsChecked = _settings.StartMinimized;
         var isInstalled = InstallService.IsInstalled;
@@ -472,6 +473,7 @@ public partial class MainWindow : Window
         };
         PowerGlowRing.Fill = GetFrozenBrush(ringFill);
         PowerGlowRing.Stroke = GetFrozenBrush(ringStroke);
+        BtnSimplePower.Tag = state;
         BtnSimplePower.Foreground = GetFrozenBrush(state is "off" or "setup" ? "#92C9FF" : ringStroke);
         TxtSimplePowerLabel.Text = state switch
         {
@@ -481,6 +483,7 @@ public partial class MainWindow : Window
         };
         TxtSimpleHeadline.Text = headline;
         TxtSimpleSubline.Text = subline;
+        System.Windows.Automation.AutomationProperties.SetName(BtnSimplePower, TxtSimplePowerLabel.Text);
     }
 
     private static void SetPill(System.Windows.Shapes.Ellipse dot, TextBlock txt, int ok, int total)
@@ -567,7 +570,7 @@ public partial class MainWindow : Window
             if (HasCore)
                 SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Не подключено", "Автоматический режим");
             else
-                SetSimplePowerVisual("setup", "Выбрать", "Укажите папку zapret2",
+                SetSimplePowerVisual("setup", "Выбрать папку", "Настройка zapret2",
                     @"Распакуйте архив и выберите папку с файлом bin\winws2.exe");
             BtnSimpleBackup.Content = "Смена региона";
             UpdateTrayColor(ActiveMode.Off, "ZapretHub: Выключено");
