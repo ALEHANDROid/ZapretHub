@@ -217,6 +217,8 @@
           <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
             <TextBlock x:Name="TxtHeaderTitle" Text="Обзор системы" FontSize="18" FontWeight="SemiBold"/>
             <TextBlock x:Name="TxtHeaderSub" Text="Путь zapret: загрузка..." FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="BtnChooseCore" Style="{StaticResource LinkBtn}" Content="Выбрать папку zapret2" HorizontalAlignment="Left"
+                    Padding="0,2" Foreground="#92C9FF" Visibility="Collapsed" Click="BtnBrowseZapretDir_Click"/>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -371,6 +373,7 @@
 
           <!-- PAGE 3: ZAPRET SETTINGS -->
           <StackPanel x:Name="PageSettings" Visibility="Collapsed">
+            <StackPanel x:Name="CoreSettings">
             <Border Style="{StaticResource CardStyle}">
               <StackPanel>
                 <TextBlock Text="IPSet Filter (охват IP-адресов)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
@@ -457,6 +460,8 @@
               </StackPanel>
             </Border>
 
+            </StackPanel>
+
             <Border Style="{StaticResource CardStyle}">
               <StackPanel>
                 <TextBlock Text="Автообновление приложения ZapretHub (GitHub)" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
@@ -513,7 +518,7 @@
                 <DockPanel Margin="0,0,0,10">
                   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Style="{StaticResource SecondaryBtn}" Content="↻ Перечитать" Margin="0,0,8,0" Click="BtnReloadListFile_Click"/>
-                    <Button Style="{StaticResource SuccessBtn}" Content="💾 Сохранить файл" Click="BtnSaveListFile_Click"/>
+                    <Button x:Name="BtnSaveListFile" Style="{StaticResource SuccessBtn}" Content="💾 Сохранить файл" Click="BtnSaveListFile_Click"/>
                   </StackPanel>
                   <ComboBox x:Name="CmbListFile" Style="{StaticResource DarkCombo}" Width="280" HorizontalAlignment="Left" SelectionChanged="CmbListFile_SelectionChanged"/>
                 </DockPanel>

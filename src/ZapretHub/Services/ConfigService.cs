@@ -14,7 +14,7 @@ public static partial class ConfigService
     [GeneratedRegex(@"\d+")]
     private static partial Regex DigitsRegex();
 
-    public static string AppBaseDir => AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    public static string AppBaseDir => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 
     public static string EmbeddedZapretDir => Path.Combine(AppBaseDir, "zapret");
 
@@ -32,7 +32,11 @@ public static partial class ConfigService
 
     public static bool IsInstalledMode => InstallService.IsInstalled;
 
-    public static bool IsPortableMode => !IsInstalledMode && File.Exists(Path.Combine(EmbeddedZapretDir, "bin", "winws2.exe"));
+    public static bool HasZapretCore(string? directory) =>
+        !string.IsNullOrWhiteSpace(directory) && Path.IsPathFullyQualified(directory) &&
+        File.Exists(Path.Combine(directory, "bin", "winws2.exe"));
+
+    public static bool IsPortableMode => !IsInstalledMode && HasZapretCore(EmbeddedZapretDir);
 
     public static string AppDataDir
     {
@@ -90,11 +94,11 @@ public static partial class ConfigService
     public static string DetectZapretDir(string preferred)
     {
         // 1. Embedded portable core next to ZapretHub.exe always has highest priority
-        if (File.Exists(Path.Combine(EmbeddedZapretDir, "bin", "winws2.exe")))
+        if (HasZapretCore(EmbeddedZapretDir))
             return EmbeddedZapretDir;
 
         // 2. Saved user path if valid
-        if (!string.IsNullOrWhiteSpace(preferred) && File.Exists(Path.Combine(preferred, "bin", "winws2.exe")))
+        if (HasZapretCore(preferred))
             return preferred;
 
         // 3. Existing external zapret-discord-youtube-* folder on C:\ (natural version sort: 1.10 > 1.9)
@@ -108,7 +112,9 @@ public static partial class ConfigService
         }
         catch { }
 
-        return preferred;
+        // A standalone EXE has no core yet. Never resolve a missing or stale path
+        // against the launcher's working directory, including during offline setup.
+        return EmbeddedZapretDir;
     }
 
     public static string DetectProxyCorePath(string preferred)

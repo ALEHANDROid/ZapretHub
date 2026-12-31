@@ -132,7 +132,7 @@ public partial class MainWindow : Window
                         _ = AutoEnsureKickBypassAsync();
                     }
                 }
-                if (_settings.AutoCheckZapretUpdates)
+                if (_settings.AutoCheckZapretUpdates && HasCore)
                 {
                     _ = CheckUpdatesBackgroundAsync(allowAutoInstall: _settings.AutoUpdateZapretCore);
                 }
@@ -212,8 +212,31 @@ public partial class MainWindow : Window
             ? "Tor: не найден (положите Tor Expert Bundle в папку tor\\)"
             : $"Tor найден: {torExe}";
 
-        CmbListFile.ItemsSource = ListsService.EditableFiles;
-        CmbListFile.SelectedIndex = 0;
+        UpdateCoreControls();
+    }
+
+    private bool HasCore => ConfigService.HasZapretCore(_settings.ZapretDir);
+
+    private void UpdateCoreControls()
+    {
+        var available = HasCore;
+        BtnChooseCore.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        TxtHeaderSub.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        TxtZapretDir.Text = available ? _settings.ZapretDir : "Выберите папку с файлом bin\\winws2.exe";
+        BtnSimpleFix.Content = available ? "Автонастройка соединения" : "Скачать zapret2 с GitHub ↗";
+        PageLists.IsEnabled = PageStrategies.IsEnabled = CoreSettings.IsEnabled = available;
+        BtnUpdateIpsetOnline.IsEnabled = available;
+        if (!available)
+        {
+            CmbListFile.ItemsSource = null;
+            ClearListEditor();
+        }
+        else if (PageLists.Visibility == Visibility.Visible && CmbListFile.ItemsSource == null)
+        {
+            // Opening the list editor is the first point at which list I/O is needed.
+            CmbListFile.ItemsSource = ListsService.EditableFiles;
+            CmbListFile.SelectedIndex = 0;
+        }
     }
 
     private void InitTrayIcon()
@@ -449,7 +472,7 @@ public partial class MainWindow : Window
         };
         PowerGlowRing.Fill = GetFrozenBrush(ringFill);
         PowerGlowRing.Stroke = GetFrozenBrush(ringStroke);
-        BtnSimplePower.Foreground = GetFrozenBrush(state == "off" ? "#92C9FF" : ringStroke);
+        BtnSimplePower.Foreground = GetFrozenBrush(state is "off" or "setup" ? "#92C9FF" : ringStroke);
         TxtSimplePowerLabel.Text = state switch
         {
             "on" or "backup" => "Отключить",
@@ -491,9 +514,10 @@ public partial class MainWindow : Window
 
     private async Task RefreshSimpleAsync(bool runProbes)
     {
+        UpdateCoreControls();
         var st = ZapretServiceManager.GetStatus(_settings.ZapretDir);
         var zapretOn = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || st.Winws2Pid.HasValue;
-        if (zapretOn && st.IsAdmin && (ZapretServiceManager.IsWinDivertStale(_settings.ZapretDir) || ZapretServiceManager.IsZapretServiceStale(_settings.ZapretDir)))
+        if (HasCore && zapretOn && st.IsAdmin && (ZapretServiceManager.IsWinDivertStale(_settings.ZapretDir) || ZapretServiceManager.IsZapretServiceStale(_settings.ZapretDir)))
         {
             TxtSimpleFooter.Text = "Перепривязываю службы zapret и WinDivert к текущей папке...";
             var strat = (string.IsNullOrWhiteSpace(st.StrategyName) || st.StrategyName == "—") ? "general (EXP)" : st.StrategyName;
@@ -540,7 +564,11 @@ public partial class MainWindow : Window
         }
         else
         {
-            SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Не подключено", "Автоматический режим");
+            if (HasCore)
+                SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Не подключено", "Автоматический режим");
+            else
+                SetSimplePowerVisual("setup", "Выбрать", "Укажите папку zapret2",
+                    @"Распакуйте архив и выберите папку с файлом bin\winws2.exe");
             BtnSimpleBackup.Content = "Смена региона";
             UpdateTrayColor(ActiveMode.Off, "ZapretHub: Выключено");
         }
@@ -558,7 +586,7 @@ public partial class MainWindow : Window
             TxtSimpleFooter.Text = (mTot > 0 && gTot > 0 && sTot > 0 && mOk == mTot && gOk == gTot && sOk == sTot)
                 ? $"Проверки пройдены • обновлено в {DateTime.Now:HH:mm}"
                 : $"Проверено в {DateTime.Now:HH:mm} • видео {mOk}/{mTot}, игры {gOk}/{gTot}, сайты {sOk}/{sTot}";
-            _ = ScanGamesForSimpleBannerAsync();
+            if (HasCore) _ = ScanGamesForSimpleBannerAsync();
             if (zapretOn && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning && !psiphonOn && !torOn &&
                 !_kickAutoStartAttempted && !_kickAutoStartInFlight && !string.IsNullOrEmpty(PsiphonService.FindPsiphonExe(_settings.PsiphonPath)))
             {
@@ -668,6 +696,11 @@ public partial class MainWindow : Window
 
         if (!zapretOn && !torOn && !psiphonOn)
         {
+            if (!HasCore)
+            {
+                await ChooseZapretDirAsync();
+                return;
+            }
             if (!EnsureAdminForAction()) return;
             BtnSimplePower.IsEnabled = false;
             BtnSimpleFix.IsEnabled = false;
@@ -745,6 +778,16 @@ public partial class MainWindow : Window
 
     private async void BtnSimpleFix_Click(object sender, RoutedEventArgs e)
     {
+        if (!HasCore)
+        {
+            try
+            {
+                using var browser = Process.Start(new ProcessStartInfo(
+                    "https://github.com/Flowseal/zapret-discord-youtube/releases/latest") { UseShellExecute = true });
+            }
+            catch (Exception ex) { MessageBox.Show(ex.Message, "Скачать zapret2"); }
+            return;
+        }
         if (!EnsureAdminForAction()) return;
         BtnSimpleFix.IsEnabled = false;
         BtnSimplePower.IsEnabled = false;
@@ -923,6 +966,8 @@ public partial class MainWindow : Window
             _ => "ZapretHub"
         };
 
+        if (sender == NavLists)
+            UpdateCoreControls();
         if (sender == NavDiagnostics)
             _ = RefreshDnsHealthUiAsync();
     }
@@ -964,7 +1009,7 @@ public partial class MainWindow : Window
         var customVpn = _settings.CustomVpnPath;
         var modeTag = InstallService.IsInstalled ? "  •  Установлен" : (ConfigService.IsPortableMode ? "  •  Автономный режим" : "");
         TxtHeaderSub.Text = $"Папка zapret2: {dir}{modeTag}";
-        TxtZapretDir.Text = dir;
+        UpdateCoreControls();
 
         // Offload disk/SCM/regex work and run WARP CLI queries concurrently off the UI thread
         var tLocal = Task.Run(() => (
@@ -1098,6 +1143,11 @@ public partial class MainWindow : Window
 
     private void RefreshOverlapBanner()
     {
+        if (!HasCore)
+        {
+            OverlapBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
         var overlaps = ListsService.FindHostlistOverlaps(_settings.ZapretDir);
         if (overlaps.Count > 0)
         {
@@ -1159,6 +1209,11 @@ public partial class MainWindow : Window
 
     private async Task SwitchToZapretOnlyAsync(bool refreshAfter = true)
     {
+        if (!HasCore)
+        {
+            await ChooseZapretDirAsync();
+            return;
+        }
         if (!EnsureAdminForAction()) return;
         VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
         await VpnHybridService.WarpDisconnectAsync();
@@ -1540,15 +1595,31 @@ public partial class MainWindow : Window
         catch (Exception ex) { MessageBox.Show(ex.Message, "Открытие папки"); }
     }
 
-    private async void BtnBrowseZapretDir_Click(object sender, RoutedEventArgs e)
+    private async void BtnBrowseZapretDir_Click(object sender, RoutedEventArgs e) => await ChooseZapretDirAsync();
+
+    private async Task ChooseZapretDirAsync()
     {
-        using var dlg = new WinForms.FolderBrowserDialog { SelectedPath = _settings.ZapretDir };
-        if (dlg.ShowDialog() == WinForms.DialogResult.OK)
+        var dlg = new Microsoft.Win32.OpenFolderDialog
         {
-            _settings.ZapretDir = dlg.SelectedPath;
-            ConfigService.Save(_settings);
-            await RefreshAllAsync();
+            Title = @"Выберите папку zapret2 с файлом bin\winws2.exe",
+            InitialDirectory = HasCore ? _settings.ZapretDir : ConfigService.AppBaseDir
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        if (!ConfigService.HasZapretCore(dlg.FolderName))
+        {
+            MessageBox.Show(this, @"В выбранной папке нет bin\winws2.exe. Укажите корневую папку распакованного zapret2.",
+                "Папка zapret2", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
         }
+        _settings.ZapretDir = dlg.FolderName;
+        ConfigService.Save(_settings);
+        _lastUpdateCheck = null;
+        CmbListFile.ItemsSource = null;
+        ClearListEditor();
+        _advancedDataLoaded = false;
+        if (_settings.SimpleMode) await RefreshSimpleAsync(runProbes: false);
+        else await RefreshAllAsync();
+        Log("Папка zapret2 выбрана.");
     }
 
     private async void BtnQuickProbe_Click(object sender, RoutedEventArgs e) => await RunProbesAsync();
@@ -2262,20 +2333,39 @@ public partial class MainWindow : Window
     }
 
     // === LISTS ===
-    private void CmbListFile_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ClearListEditor()
     {
-        if (CmbListFile.SelectedItem is string rel)
+        _loadedListFile = "";
+        TxtListEditor.Clear();
+        TxtListEditor.IsReadOnly = true;
+        BtnSaveListFile.IsEnabled = false;
+    }
+
+    private bool LoadSelectedList()
+    {
+        ClearListEditor();
+        if (!HasCore || CmbListFile.SelectedItem is not string rel) return false;
+        try
         {
-            _loadedListFile = rel;
             TxtListEditor.Text = ListsService.ReadRelativeFile(_settings.ZapretDir, rel);
+            _loadedListFile = rel;
+            TxtListEditor.IsReadOnly = false;
+            BtnSaveListFile.IsEnabled = true;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Log($"Не удалось прочитать {rel}. {ex.Message}");
+            return false;
         }
     }
 
+    private void CmbListFile_SelectionChanged(object sender, SelectionChangedEventArgs e) => LoadSelectedList();
+
     private void BtnReloadListFile_Click(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(_loadedListFile))
+        if (LoadSelectedList())
         {
-            TxtListEditor.Text = ListsService.ReadRelativeFile(_settings.ZapretDir, _loadedListFile);
             RefreshOverlapBanner();
             Log($"Перечитан файл {_loadedListFile}.");
         }
@@ -2283,10 +2373,17 @@ public partial class MainWindow : Window
 
     private void BtnSaveListFile_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_loadedListFile)) return;
-        ListsService.SaveRelativeFile(_settings.ZapretDir, _loadedListFile, TxtListEditor.Text);
-        RefreshOverlapBanner();
-        Log($"Сохранён {_loadedListFile}. Перезапустите службу для применения.");
+        if (!HasCore || string.IsNullOrEmpty(_loadedListFile)) return;
+        try
+        {
+            ListsService.SaveRelativeFile(_settings.ZapretDir, _loadedListFile, TxtListEditor.Text);
+            RefreshOverlapBanner();
+            Log($"Сохранён {_loadedListFile}. Перезапустите службу для применения.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            MessageBox.Show(this, ex.Message, "Сохранение списка", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BtnQuickAddDomain_Click(object sender, RoutedEventArgs e)

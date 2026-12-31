@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -228,11 +229,23 @@ public partial class App : System.Windows.Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
-        TryLogCrash("UI", e.Exception);
+        var path = TryLogCrash("UI", e.Exception);
         if (_headlessMode || _showingUnhandled) return;
         _showingUnhandled = true;
-        try { MessageBox.Show($"Ошибка интерфейса:\n{e.Exception.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error); }
-        finally { _showingUnhandled = false; }
+        var startupFailed = MainWindow?.IsLoaded != true;
+        try
+        {
+            var title = startupFailed ? "Не удалось открыть ZapretHub." : "Ошибка интерфейса.";
+            var log = path == null ? "" : $"\n\nЖурнал ошибок\n{path}";
+            MessageBox.Show($"{title}\n{e.Exception.GetBaseException().Message}{log}",
+                "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _showingUnhandled = false;
+            // OnExplicitShutdown would otherwise leave a failed launch holding the instance lock.
+            if (startupFailed) Shutdown(1);
+        }
     }
 
     private void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
@@ -243,13 +256,15 @@ public partial class App : System.Windows.Application
         try { MessageBox.Show($"Критическая ошибка:\n{ex.Message}", "ZapretHub", MessageBoxButton.OK, MessageBoxImage.Error); } catch { }
     }
 
-    private static void TryLogCrash(string kind, Exception ex)
+    private static string? TryLogCrash(string kind, Exception ex)
     {
         try
         {
-            var path = System.IO.Path.Combine(ConfigService.AppDataDir, "crash.log");
-            System.IO.File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kind}: {ex}\r\n\r\n");
+            var directory = Directory.CreateDirectory(ConfigService.AppDataDir);
+            var path = Path.Combine(directory.FullName, "crash.log");
+            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] v{typeof(App).Assembly.GetName().Version} {kind}: {ex}\r\n\r\n");
+            return path;
         }
-        catch { }
+        catch { return null; }
     }
 }

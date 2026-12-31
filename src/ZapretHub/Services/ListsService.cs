@@ -258,17 +258,26 @@ public static class ListsService
 
     public static string ReadRelativeFile(string zapretDir, string relPath)
     {
+        if (string.IsNullOrWhiteSpace(zapretDir)) return "";
+        var full = ResolveListPath(zapretDir, relPath);
+        return File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
+    }
+
+    private static string ResolveListPath(string zapretDir, string relPath)
+    {
+        if (string.IsNullOrWhiteSpace(zapretDir) || !Path.IsPathFullyQualified(zapretDir))
+            throw new InvalidOperationException("Сначала выберите папку zapret2.");
+        if (string.IsNullOrWhiteSpace(relPath) || Path.IsPathRooted(relPath))
+            throw new ArgumentException($"Недопустимый относительный путь: {relPath}");
         var full = Path.GetFullPath(Path.Combine(zapretDir, relPath));
         if (!FileIo.IsPathInsideDirectory(full, zapretDir))
             throw new ArgumentException($"Недопустимый относительный путь: {relPath}");
-        return File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
+        return full;
     }
 
     public static void SaveRelativeFile(string zapretDir, string relPath, string content)
     {
-        var full = Path.GetFullPath(Path.Combine(zapretDir, relPath));
-        if (!FileIo.IsPathInsideDirectory(full, zapretDir))
-            throw new ArgumentException($"Недопустимый относительный путь: {relPath}");
+        var full = ResolveListPath(zapretDir, relPath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         ZapretServiceManager.BackupFileOnce(zapretDir, full);
         var normalized = content.Replace("\r\n", "\n").Replace("\n", "\r\n");

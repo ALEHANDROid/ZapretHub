@@ -49,6 +49,8 @@ public static partial class FileIo
 
     public static bool IsPathInsideDirectory(string fullPath, string baseDirectory)
     {
+        if (string.IsNullOrWhiteSpace(fullPath) || string.IsNullOrWhiteSpace(baseDirectory))
+            return false;
         var full = Path.GetFullPath(fullPath);
         var normBase = Path.GetFullPath(baseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                        + Path.DirectorySeparatorChar;

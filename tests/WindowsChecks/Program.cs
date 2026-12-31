@@ -60,6 +60,7 @@ internal static class Program
                     throw new Exception("Existing config was not recognized");
             });
             if (dir.GetFiles().Length != 1) throw new Exception("Temporary files left behind");
+            CheckListPaths(dir.FullName);
         }
         finally { dir.Delete(recursive: true); }
 
@@ -75,6 +76,35 @@ internal static class Program
         return after.Heap - before.Heap < 1024 * 1024 && after.Handles - before.Handles < 16
             && after.Gdi <= before.Gdi + 2 && after.User <= before.User + 2
             && domains.SequenceEqual(["example.org", "example.net"]) ? 0 : 1;
+    }
+
+    private static void CheckListPaths(string root)
+    {
+        var relative = ListsService.EditableFiles[0];
+        foreach (var missing in new[] { "", "  " })
+        {
+            if (FileIo.IsPathInsideDirectory(relative, missing) || ListsService.ReadRelativeFile(missing, relative) != "")
+                throw new Exception("Missing core resolved to the working directory");
+            try
+            {
+                ListsService.SaveRelativeFile(missing, relative, "unexpected");
+                throw new Exception("Saved a list without a configured folder");
+            }
+            catch (InvalidOperationException) { }
+        }
+        foreach (var invalid in new[] { @"..\outside.txt", Path.Combine(root, "absolute.txt") })
+        {
+            try
+            {
+                ListsService.ReadRelativeFile(root, invalid);
+                throw new Exception("Accepted a non-relative or out-of-folder path");
+            }
+            catch (ArgumentException) { }
+        }
+        ListsService.SaveRelativeFile(root, relative, "a.example\nb.example");
+        if (ListsService.ReadRelativeFile(root, relative) != "a.example\r\nb.example\r\n")
+            throw new Exception("List round trip failed");
+        Console.WriteLine("Missing core, file boundaries and list round trip passed");
     }
 
     private static void CheckWindow()
@@ -98,6 +128,10 @@ internal static class Program
                 var app = new ZapretHub.App();
                 app.InitializeComponent();
                 var window = new ZapretHub.MainWindow();
+                var lists = (System.Windows.Controls.ComboBox)window.FindName("CmbListFile");
+                if (lists.Items.Count != 0) throw new Exception("Editor opened before visiting lists");
+                ((System.Windows.Controls.RadioButton)window.FindName("NavLists")).IsChecked = true;
+                if (lists.SelectedIndex != 0 || !lists.IsEnabled) throw new Exception("Portable list editor unavailable");
                 var mode = typeof(ZapretHub.MainWindow).GetMethod("ApplyUiMode",
                     BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action<bool, bool>>(window);
                 for (int i = 0; i < 500; i++)
