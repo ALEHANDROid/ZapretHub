@@ -76,6 +76,7 @@ struct Dashboard: View {
     @State private var batches: [Batch] = []
     @State private var checking = false
     @State private var pro = false
+    @State private var renewing = false
     @State private var exporting = false
     @State private var exportError = false
     @State private var showJournal = false
@@ -109,8 +110,23 @@ struct Dashboard: View {
                             }.panel()
                         }
                     } else { overview }
-                    Toggle("Попробовать Pro бесплатно", isOn: $pro).font(.headline)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("PRO  /  ДЕМО", systemImage: "chart.xyaxis.line").font(.caption.bold()).foregroundStyle(accent)
+                        Text("149 ₽ в месяц").font(.title2.bold())
+                        Text("Тестовая цена. В плане — ежемесячные обновления проверок. Сейчас доступны сводка и CSV.").font(.subheadline)
+                        if pro {
+                            Text(renewing ? "Демо активно · продление включено" : "Продление отменено · доступ до конца демопериода")
+                            Button(renewing ? "Отменить демопродление" : "Возобновить демопродление") { renewing.toggle() }
+                            Button("Завершить демопериод") { pro = false; renewing = false }
+                        } else {
+                            Button("Попробовать демо на этот сеанс") { pro = true; renewing = true }.buttonStyle(.borderedProminent)
+                        }
+                        Text("Покупка не оформляется. Списаний нет.").font(.footnote).foregroundStyle(.secondary)
+                    }.panel()
                     if pro {
+                        let total = batches.count * Probe.hosts.count
+                        let ok = batches.reduce(0) { $0 + $1.count }
+                        Text(total == 0 ? "Сводка появится после проверки" : "За сеанс · HTTP 2xx: \(ok) из \(total)").font(.headline)
                         Text("Экспорт среднего времени по последним 20 проверкам. Без адресов и идентификаторов.").font(.subheadline)
                         Button("Сохранить CSV") { exporting = true }
                             .buttonStyle(.bordered).disabled(batches.isEmpty || checking)

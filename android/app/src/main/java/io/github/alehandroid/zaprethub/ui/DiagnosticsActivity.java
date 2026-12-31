@@ -26,7 +26,8 @@ public final class DiagnosticsActivity extends Activity {
     private final ArrayList<String> events=new ArrayList<>();
     private final ArrayList<Integer> means=new ArrayList<>();
     private final Result[] results=new Result[5];
-    private boolean light,busy,history,pro;
+    private boolean light,busy,history,pro,renewing;
+    private final ArrayList<Integer> successes=new ArrayList<>();
     private static final int EXPORT=501;
     private String pendingCsv;
     private int bg,card,chip,ink,muted,accent,warn;
@@ -37,6 +38,8 @@ public final class DiagnosticsActivity extends Activity {
         if(state!=null){
             light=state.getBoolean("light");
             pro=state.getBoolean("pro");
+            renewing=state.getBoolean("renewing");
+            successes.addAll(state.getIntegerArrayList("successes"));
             pendingCsv=state.getString("pendingCsv");
             history=state.getBoolean("history");
             events.addAll(state.getStringArrayList("events"));
@@ -52,6 +55,8 @@ public final class DiagnosticsActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putBoolean("light",light);
         out.putBoolean("pro",pro);
+        out.putBoolean("renewing",renewing);
+        out.putIntegerArrayList("successes",new ArrayList<>(successes));
         out.putString("pendingCsv",pendingCsv);
         out.putBoolean("history",history);
         out.putStringArrayList("events",new ArrayList<>(events));
@@ -172,18 +177,32 @@ public final class DiagnosticsActivity extends Activity {
         });
         if(getPackageName().endsWith(".mobilepreview")){
             LinearLayout offer=group(root,false,true);
+            label(offer,"PRO   /   ДЕМО",12,accent,false);
+            label(offer,"149 ₽ в месяц",22,ink,false);
+            label(offer,"Тестовая цена. В плане — ежемесячные обновления проверок. Сейчас доступны сводка и CSV.",14,muted,false);
             if(!pro){
-                label(offer,"ПРИМЕР РЕКЛАМЫ",12,accent,false);
-                label(offer,"Здесь может быть партнёр проекта",17,ink,false);
-                label(offer,"Демонстрация без трекеров и внешних ссылок.",13,muted,false);
+                action(group(offer,true,false),"Попробовать демо на этот сеанс",true,()->{
+                    pro=true; renewing=true; render();
+                });
+                LinearLayout sponsor=group(root,false,true);
+                label(sponsor,"ПРИМЕР РЕКЛАМЫ",12,accent,false);
+                label(sponsor,"Здесь может быть партнёр проекта",17,ink,false);
+                label(sponsor,"Демонстрация без трекеров и внешних ссылок.",13,muted,false);
             }else{
-                label(offer,"PRO   /   ЭКСПОРТ",12,accent,false);
-                label(offer,"Среднее время по последним 20 проверкам. Без адресов и идентификаторов.",14,ink,false);
+                label(offer,renewing?"Демо активно · продление включено":"Продление отменено · доступ до конца демопериода",14,accent,false);
+                action(group(offer,true,false),renewing?"Отменить демопродление":"Возобновить демопродление",false,()->{
+                    renewing=!renewing; render();
+                });
+                action(group(offer,true,false),"Завершить демопериод",false,()->{
+                    pro=false; renewing=false; render();
+                });
+                int total=0;
+                for(int n:successes) total+=n;
+                label(offer,successes.isEmpty()?"Сводка появится после проверки":"За сеанс · HTTP 2xx: "+total+" из "+(5*successes.size()),16,ink,false);
+                label(offer,"Экспорт среднего времени по последним 20 проверкам. Без адресов и идентификаторов.",14,muted,false);
                 if(!means.isEmpty()&&!busy) action(group(offer,true,false),"Сохранить CSV",true,this::export);
-                else label(offer,"Для экспорта завершите проверку.",13,muted,false);
             }
-            action(group(offer,true,false),pro?"Вернуться к Free":"Попробовать Pro бесплатно",false,()->{pro=!pro;render();});
-            label(offer,"Демо без покупок и подписок.",13,muted,false);
+            label(offer,"Покупка не оформляется. Списаний нет.",13,muted,false);
         }
         setContentView(scroll);
     }
@@ -298,8 +317,9 @@ public final class DiagnosticsActivity extends Activity {
             int mean=count==0?-1:Math.round((float)sum/count);
             summary=ok+" из 5   ·   "+(mean<0?"нет ответа":mean+" мс");
             means.add(mean);
+            successes.add(ok);
             events.add(0,LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))+"   "+summary+"\n"+route+details);
-            if(means.size()>20){means.remove(0);events.remove(20);}
+            if(means.size()>20){means.remove(0);successes.remove(0);events.remove(20);}
             busy=false;
             render();
         }));
