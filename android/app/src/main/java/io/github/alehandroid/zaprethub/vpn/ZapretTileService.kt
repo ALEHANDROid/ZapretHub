@@ -40,8 +40,7 @@ class ZapretTileService : TileService() {
                 val pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE)
                 startActivityAndCollapse(pi)
             } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(open)
+                openBeforeAndroid14(open)
             }
             return
         }
@@ -53,6 +52,13 @@ class ZapretTileService : TileService() {
         qsTile?.state = Tile.STATE_ACTIVE
         qsTile?.subtitle = getString(R.string.tile_on)
         qsTile?.updateTile()
+    }
+
+    // The PendingIntent overload is unavailable on API 29–33.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openBeforeAndroid14(intent: Intent) {
+        startActivityAndCollapse(intent)
     }
 
     private fun refreshTile() {
