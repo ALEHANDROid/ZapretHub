@@ -10,14 +10,8 @@ using Microsoft.Win32;
 namespace ZapretHub.Services;
 
 /// <summary>
-/// Smart Geo-Bypass Split-PAC + On-Demand Loopback Router:
-/// - On ZapretHub startup (allowGuiPsiphon=false), starts silently over embedded usque HTTP/2
-///   (zero Psiphon window, zero browser popup) with an in-process loopback HTTP/CONNECT router.
-/// - The instant the browser opens Kick (kick.com/web.kick.com/api.kick.com/player.kick.com —
-///   needed for slots/casino geo-bypass) or Miro/OpenAI/DeepL/Notion, the router automatically
-///   promotes to hidden usque->psiphon3.exe (non-RU egress, zero Psiphon window!).
-/// - Heavy video streams (stream.kick.com 1080p60, *.live-video.net, googlevideo.com), games,
-///   YouTube 4K, Twitch, Discord, banking, and .ru/.su/.рф sites stay DIRECT at full ISP speed.
+/// Automatic requests may use only a configured headless core.
+/// The desktop client requires an explicit interactive request.
 /// </summary>
 public static class KickGeoBypassService
 {
@@ -259,7 +253,7 @@ public static class KickGeoBypassService
         IEnumerable<string>? geoDomains = null,
         bool chainViaWarpProxy = true,
         int warpProxyPort = 40000,
-        bool allowGuiPsiphon = true,
+        bool allowGuiPsiphon = false,
         bool autoPromoteOnKick = true,
         string egressRegion = "")
     {
@@ -304,7 +298,7 @@ public static class KickGeoBypassService
             // keep the router and PAC alive so browser tabs never break!
             if (allowGuiPsiphon && IsRunning && !HasNonRuEgress)
             {
-                var okProm = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct);
+                var okProm = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct, allowGuiPsiphon);
                 return okProm
                     ? (true, LastStatus)
                     : (false, LastStatus);
@@ -334,7 +328,7 @@ public static class KickGeoBypassService
 
             if (useHeadlessCore || allowGuiPsiphon)
             {
-                var okBackend = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct);
+                var okBackend = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct, allowGuiPsiphon);
                 if (okBackend) return (true, LastStatus);
                 if (allowGuiPsiphon)
                 {
@@ -352,7 +346,7 @@ public static class KickGeoBypassService
                     _httpPort = 0;
                     _socksPort = 0;
                 }
-                var promoteNote = autoPromoteOnKick ? " • авто-обход при открытии Kick" : "";
+                var promoteNote = autoPromoteOnKick && useHeadlessCore ? " • авто-обход при открытии Kick" : "";
                 SetStatus($"Активен (WARP HTTP/2 • {domainList.Length} доменов{promoteNote})");
                 progress?.Report("Geo-Bypass активен (тихий режим, без браузера)");
                 return (true, LastStatus);
@@ -417,7 +411,7 @@ public static class KickGeoBypassService
                 region = _egressRegion;
                 domains = _activeDomains;
             }
-            return await StartNonRuBackendLockedAsync(customPath, chainWarp, warpCfgPort, region, domains, progress, ct);
+            return await StartNonRuBackendLockedAsync(customPath, chainWarp, warpCfgPort, region, domains, progress, ct, allowGuiPsiphon: false);
         }
         catch { return false; }
         finally { LifecycleGate.Release(); }
@@ -465,7 +459,8 @@ public static class KickGeoBypassService
         string egressRegion,
         string[] domainList,
         IProgress<string>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowGuiPsiphon)
     {
         int currentWarpPort;
         string warpKind;
@@ -510,11 +505,11 @@ public static class KickGeoBypassService
             }
             else
             {
-                progress?.Report($"Headless psiphon-tunnel-core не запустился ({coreMsg}), пробую скрытый psiphon3.exe...");
+                progress?.Report($"Не удалось запустить psiphon-tunnel-core ({coreMsg}).");
             }
         }
 
-        // 2. Official signed psiphon3.exe with GUI completely hidden (0 visible window).
+        if (!usedHeadless && !allowGuiPsiphon) return false;
         if (!usedHeadless)
         {
             var exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
@@ -903,12 +898,12 @@ public static class KickGeoBypassService
         bool shouldPromote;
         lock (Sync)
         {
-            shouldPromote = _autoPromoteOnKick && !HasNonRuEgress && IsAutoPromoteHost(targetHost);
+            shouldPromote = _autoPromoteOnKick && PsiphonCoreService.IsConfigured && !HasNonRuEgress && IsAutoPromoteHost(targetHost);
         }
 
         if (shouldPromote)
         {
-            // Trigger hidden usque->psiphon3.exe automatically when user opens Kick (slots/casino) or geo-locked AI/web!
+            // Never launch the desktop client in response to browser traffic.
             try
             {
                 using var promCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

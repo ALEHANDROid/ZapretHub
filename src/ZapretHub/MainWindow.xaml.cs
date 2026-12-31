@@ -72,13 +72,7 @@ public partial class MainWindow : Window
         {
             if (_exiting) return;
             if (TxtKickBypassStatus != null) TxtKickBypassStatus.Text = status;
-            if (_settings.SimpleMode && !_kickAutoStartInFlight && !PsiphonService.IsRunning && !_torService.IsRunning)
-            {
-                if (KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation))
-                {
-                    TxtSimpleSubline.Text = FormatSimpleGeoSubline(KickGeoBypassService.EgressLocation);
-                }
-            }
+            if (_settings.SimpleMode) UpdateGeoOverview();
         });
         App.ShowWindowRequested += ShowFromTray;
         App.ExitRequested += _exitRequestedHandler;
@@ -517,19 +511,18 @@ public partial class MainWindow : Window
         var geoRegionOn = KickGeoBypassService.IsRunning && KickGeoBypassService.HasNonRuEgress;
 
         OverviewDpi.Text = zapretOn ? "Включён" : "Выключен";
-        OverviewGeo.Text = geoRegionOn || psiphonOn ? "Активна" :
-            KickGeoBypassService.IsRunning ? "По запросу" : "Выключена";
+        UpdateGeoOverview();
         OverviewGame.Text = GameTunnelService.IsRunning ? "Запущен" : "Выключен";
         if (geoRegionOn)
         {
             var loc = KickGeoBypassService.EgressLocation;
-            SetSimplePowerVisual("backup", $"РЕГИОН: {loc}", $"Смена региона активна ({loc})", "Скрытый Psiphon открывает Kick (slots/casino), Miro, AI — игры напрямую");
+            SetSimplePowerVisual("backup", $"РЕГИОН: {loc}", $"Смена региона активна ({loc})", "Для выбранных сайтов");
             BtnSimpleBackup.Content = $"⏹  Выключить смену региона ({loc})";
             UpdateTrayColor(ActiveMode.Hybrid, $"ZapretHub: Смена региона ({loc})");
         }
         else if (psiphonOn)
         {
-            SetSimplePowerVisual("backup", "РЕГИОН ВКЛ.", "Смена региона активна", "Скрытый Psiphon открывает стримы и сайты с гео-ограничением");
+            SetSimplePowerVisual("backup", "РЕГИОН ВКЛ.", "Смена региона активна", "Клиент Psiphon запущен");
             BtnSimpleBackup.Content = "⏹  Выключить смену региона";
             UpdateTrayColor(ActiveMode.Hybrid, "ZapretHub: Psiphon (смена региона)");
         }
@@ -541,10 +534,7 @@ public partial class MainWindow : Window
         }
         else if (zapretOn)
         {
-            var kickNote = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
-                ? FormatSimpleGeoSubline(KickGeoBypassService.EgressLocation)
-                : "Автоматический режим";
-            SetSimplePowerVisual("on", "РАБОТАЕТ", "Подключено", kickNote);
+            SetSimplePowerVisual("on", "РАБОТАЕТ", "Подключено", "Автоматический режим");
             BtnSimpleBackup.Content = "Смена региона";
             UpdateTrayColor(ActiveMode.ZapretOnly, "ZapretHub: Активен");
         }
@@ -565,12 +555,9 @@ public partial class MainWindow : Window
             SetPill(DotMedia, TxtStatusMedia, mOk, mTot);
             SetPill(DotGames, TxtStatusGames, gOk, gTot);
             SetPill(DotSites, TxtStatusSites, sOk, sTot);
-            var kickTag = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
-                ? $" • Geo: {KickGeoBypassService.EgressLocation}"
-                : "";
             TxtSimpleFooter.Text = (mTot > 0 && gTot > 0 && sTot > 0 && mOk == mTot && gOk == gTot && sOk == sTot)
-                ? $"Проверки пройдены{kickTag} • обновлено в {DateTime.Now:HH:mm}"
-                : $"Проверено в {DateTime.Now:HH:mm}{kickTag} • видео {mOk}/{mTot}, игры {gOk}/{gTot}, сайты {sOk}/{sTot}";
+                ? $"Проверки пройдены • обновлено в {DateTime.Now:HH:mm}"
+                : $"Проверено в {DateTime.Now:HH:mm} • видео {mOk}/{mTot}, игры {gOk}/{gTot}, сайты {sOk}/{sTot}";
             _ = ScanGamesForSimpleBannerAsync();
             if (zapretOn && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning && !psiphonOn && !torOn &&
                 !_kickAutoStartAttempted && !_kickAutoStartInFlight && !string.IsNullOrEmpty(PsiphonService.FindPsiphonExe(_settings.PsiphonPath)))
@@ -604,15 +591,8 @@ public partial class MainWindow : Window
                 egressRegion: _settings.PsiphonEgressRegion);
             if (_settings.SimpleMode)
             {
-                if (ok && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation))
-                {
-                    TxtSimpleSubline.Text = FormatSimpleGeoSubline(KickGeoBypassService.EgressLocation);
-                    TxtSimpleFooter.Text = $"Всё работает • Geo: {KickGeoBypassService.EgressLocation} • обновлено в {DateTime.Now:HH:mm}";
-                }
-                else
-                {
-                    TxtSimpleFooter.Text = msg;
-                }
+                UpdateGeoOverview();
+                TxtSimpleFooter.Text = ok ? "Маршрутизация для выбранных сайтов включена" : msg;
             }
         }
         catch (Exception ex)
@@ -817,11 +797,12 @@ public partial class MainWindow : Window
         var psiphonExe = PsiphonService.FindPsiphonExe(_settings.PsiphonPath);
         if (!string.IsNullOrEmpty(psiphonExe))
         {
+            if (!ConfirmDesktopClient()) return;
             BtnSimpleBackup.IsEnabled = false;
             _kickAutoStartInFlight = true;
             try
             {
-                SetSimplePowerVisual("busy", "РЕГИОН...", "Подключаю смену региона...", "Скрытый Psiphon через WARP (без окна)");
+                SetSimplePowerVisual("busy", "РЕГИОН...", "Подключаю смену региона...", "Запуск внешнего клиента");
                 var prog = new Progress<string>(msg =>
                 {
                     TxtSimpleFooter.Text = msg;
@@ -1356,13 +1337,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string FormatSimpleGeoSubline(string egressLoc)
+    private void UpdateGeoOverview()
     {
-        var gameTag = GameTunnelService.IsRunning ? ", игры (AWS/EA)" : ", игры";
-        return egressLoc.Equals("WARP", StringComparison.OrdinalIgnoreCase)
-            ? $"4K, Twitch, Kick, Claude, Spotify{gameTag} и DNS активны"
-            : $"4K, Twitch, Kick, Miro, AI ({egressLoc}){gameTag} и DNS активны";
+        var running = KickGeoBypassService.IsRunning;
+        var location = running ? KickGeoBypassService.EgressLocation : "";
+        OverviewGeo.Text = running
+            ? (string.IsNullOrWhiteSpace(location) ? "Подключение…" : location)
+            : PsiphonService.IsRunning ? "Psiphon" : "Выключена";
     }
+
+    private bool ConfirmDesktopClient() =>
+        MessageBox.Show(this, "Разрешить запуск Psiphon? Внешний клиент может открыть вкладку браузера.",
+            "Запуск Psiphon", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void UpdateGameTunnelUi(string status)
     {
@@ -1372,8 +1359,7 @@ public partial class MainWindow : Window
             TxtGameTunnelStatus.Text = $"Статус: {status}";
         if (BtnAdvGameTunnel != null)
             BtnAdvGameTunnel.Content = running ? "⏹ Остановить туннель" : "🎮 Включить туннель";
-        if (_settings.SimpleMode && KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation))
-            TxtSimpleSubline.Text = FormatSimpleGeoSubline(KickGeoBypassService.EgressLocation);
+
     }
 
     private async Task EnsureAutoGameTunnelIfGamesFoundAsync()
@@ -2131,6 +2117,7 @@ public partial class MainWindow : Window
 
     private void BtnPsiphonStart_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmDesktopClient()) return;
         try
         {
             _settings.PsiphonPath = TxtPsiphonPath.Text.Trim();
@@ -2186,6 +2173,7 @@ public partial class MainWindow : Window
 
     private async void BtnKickStart_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmDesktopClient()) return;
         _settings.ChainPsiphonViaWarpProxy = ChkChainWarpPsiphon.IsChecked == true;
         _settings.AutoPromoteGeoOnKick = ChkAutoPromoteKick.IsChecked == true;
         var parsed = KickGeoBypassService.NormalizeDomains(
