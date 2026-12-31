@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
 
         prefs = AppPreferences(this)
         binding.txtVersionBadge.text = "Android v${BuildConfig.VERSION_NAME}"
-        binding.switchSmartDns.isChecked = prefs.smartDnsEnabled
+        syncDnsSwitch()
 
         binding.btnPower.setOnClickListener { onPowerClicked() }
         binding.btnOpenSettings.setOnClickListener {
@@ -80,8 +80,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, AppSelectorActivity::class.java))
         }
         binding.switchSmartDns.setOnCheckedChangeListener { _, checked ->
-            if (prefs.smartDnsEnabled == checked) return@setOnCheckedChangeListener
+            if (!prefs.bypassMode.canToggleSmartDns || prefs.smartDnsEnabled == checked) return@setOnCheckedChangeListener
             prefs.smartDnsEnabled = checked
+            updateDnsSubtitle()
+            refreshInstalledGames()
             if (ZapretVpnService.status.value.state == VpnRunState.RUNNING) {
                 val restart = Intent(this, ZapretVpnService::class.java).apply {
                     action = ZapretVpnService.ACTION_RESTART
@@ -118,7 +120,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        binding.switchSmartDns.isChecked = prefs.smartDnsEnabled
+        syncDnsSwitch()
         refreshInstalledGames()
         updateDnsSubtitle()
     }
@@ -151,7 +153,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStatus(snap: VpnStatusSnapshot) {
         binding.btnPower.isEnabled = snap.state != VpnRunState.STOPPING
-        binding.switchSmartDns.isEnabled = snap.state != VpnRunState.STARTING && snap.state != VpnRunState.STOPPING
+        syncDnsSwitch(snap.state)
         val ringBg = (binding.powerRing.background?.mutate() as? GradientDrawable)
         binding.whitelistBanner.visibility = if (snap.whitelistWarning) View.VISIBLE else View.GONE
 
@@ -303,22 +305,33 @@ class MainActivity : AppCompatActivity() {
             if (exists) installed.add(game.title)
         }
 
-        val scopeText = if (prefs.smartDnsScope == SmartDnsScope.ALL_NON_RU) {
-            "Охват: ВСЕ не-.ru домены (подходит для любой игры с блоком RU)."
-        } else {
-            "Охват: расширенный каталог игр и сервисов (${BypassConfig.SMART_DNS_DOMAINS.size} доменов)."
+        val scopeText = when {
+            !prefs.bypassMode.usesSmartDns(prefs.smartDnsEnabled) -> "SmartDNS выключен."
+            prefs.smartDnsScope == SmartDnsScope.ALL_NON_RU -> "SmartDNS для доменов вне зон .ru, .su и .рф."
+            else -> "SmartDNS для каталога игр и сервисов (${BypassConfig.SMART_DNS_DOMAINS.size} доменов)."
         }
 
         if (installed.isNotEmpty()) {
             binding.txtGamesSubtitle.text = "Найдено игр: ${installed.size} из ${BypassConfig.KNOWN_GEO_GAMES.size}"
             binding.txtGamesList.text = "На устройстве: ${installed.joinToString(", ")}\n$scopeText"
         } else {
-            binding.txtGamesSubtitle.text = "Все не-.ru домены + каталог 27 игр"
-            binding.txtGamesList.text = "Supercell, Riot, Epic/Fortnite, CoD, Blizzard, EA, Roblox, Xbox, PS, WB и любая другая игра.\n$scopeText"
+            binding.txtGamesSubtitle.text = "Игр в каталоге — ${BypassConfig.KNOWN_GEO_GAMES.size}"
+            binding.txtGamesList.text = scopeText
         }
     }
 
+    private fun syncDnsSwitch(state: VpnRunState = ZapretVpnService.status.value.state) {
+        val mode = prefs.bypassMode
+        binding.switchSmartDns.isEnabled = mode.canToggleSmartDns &&
+            state != VpnRunState.STARTING && state != VpnRunState.STOPPING
+        binding.switchSmartDns.isChecked = mode.usesSmartDns(prefs.smartDnsEnabled)
+    }
+
     private fun updateDnsSubtitle() {
+        if (!prefs.bypassMode.usesSmartDns(prefs.smartDnsEnabled)) {
+            binding.txtDnsSubtitle.text = "Обычный DNS через HTTPS • .ru через Яндекс"
+            return
+        }
         val customNote = if (prefs.customDohUrl.isNotBlank()) "Свой DoH → " else ""
         binding.txtDnsSubtitle.text = "${customNote}${prefs.defaultDoh.displayName} → резерв • .ru через Яндекс"
     }

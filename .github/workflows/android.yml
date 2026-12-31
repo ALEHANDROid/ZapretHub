@@ -153,7 +153,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Smoke test Android startup and JNI on API 35
+      - name: Serve a deterministic 1 MiB test payload on emulator host loopback
+        run: |
+          mkdir -p "$RUNNER_TEMP/zh-media"
+          python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(256)) * 4096)' > "$RUNNER_TEMP/zh-media/segment.bin"
+          python3 -m http.server 18888 --bind 127.0.0.1 --directory "$RUNNER_TEMP/zh-media" > "$RUNNER_TEMP/zh-media.log" 2>&1 &
+          curl --retry 4 --retry-connrefused -fsS http://127.0.0.1:18888/segment.bin -o /dev/null
+
+      - name: Check Android startup, TUN traffic and restart on API 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -162,7 +169,16 @@ jobs:
             adb install -r android/app/build/outputs/apk/debug/app-x86_64-debug.apk
             adb shell pm grant io.github.alehandroid.zaprethub.debug android.permission.POST_NOTIFICATIONS
             adb shell appops set io.github.alehandroid.zaprethub.debug ACTIVATE_VPN allow
-            gradle -p android connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.testVpn=true --no-daemon
+            gradle -p android connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.testVpn=true -Pandroid.testInstrumentationRunnerArguments.testMedia=true --no-daemon
+
+      - name: Collect emulator test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-emulator-checks
+          path: android/app/build/outputs/androidTest-results/connected/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Run unit tests and lint
         run: gradle -p android testDebugUnitTest lintDebug --no-daemon

@@ -22,6 +22,14 @@ enum class BypassMode(val id: String) {
     /** DPI desync only (YouTube / Discord / Twitch without SmartDNS). */
     DPI_ONLY("dpi_only");
 
+    val canToggleSmartDns get() = this != SMARTDNS_ONLY && this != DPI_ONLY
+
+    fun usesSmartDns(enabled: Boolean) = when (this) {
+        SMARTDNS_ONLY -> true
+        DPI_ONLY -> false
+        else -> enabled
+    }
+
     companion object {
         fun fromId(id: String?): BypassMode =
             entries.firstOrNull { it.id == id } ?: AUTO_WHITELIST_CASCADE

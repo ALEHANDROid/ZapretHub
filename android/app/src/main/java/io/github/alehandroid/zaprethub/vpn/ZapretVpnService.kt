@@ -144,7 +144,9 @@ class ZapretVpnService : VpnService() {
         val tuning = prefs.tuning()
         report.record("start ${mode.id}")
         val scope = prefs.smartDnsScope
-        val scopeLabel = if (scope == SmartDnsScope.ALL_NON_RU) "все игры" else "список игр"
+        val scopeLabel = if (scope == SmartDnsScope.ALL_NON_RU) "все не-.ru" else "каталог"
+        val smartDnsOn = mode.usesSmartDns(prefs.smartDnsEnabled)
+        var sessionProvider = prefs.defaultDoh
         val customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
 
         try {
@@ -152,9 +154,9 @@ class ZapretVpnService : VpnService() {
 
             val probeResolver = SmartDohResolver(
                 protectSocket = { sock -> protect(sock) },
-                smartDnsEnabled = { true },
+                smartDnsEnabled = { smartDnsOn },
                 smartDnsScope = { scope },
-                defaultProvider = { prefs.defaultDoh },
+                defaultProvider = { sessionProvider },
                 customDoh = customDoh,
                 upstreamSocksPort = { 0 },
                 suppressIpv6Aaaa = { prefs.blockIpv6Leak }
@@ -163,7 +165,6 @@ class ZapretVpnService : VpnService() {
             var tcpUpstreamPort = 0
             var udpUpstreamPort = 0
             var dohTunnelPort = 0
-            var smartDnsOn = prefs.smartDnsEnabled && mode != BypassMode.DPI_ONLY
             var isIpv4OnlyEngine = true
             var activeEngine: String
             var detail: String
@@ -177,7 +178,6 @@ class ZapretVpnService : VpnService() {
                             tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                             udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                             dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                            smartDnsOn = true
                             isIpv4OnlyEngine = false
                             activeEngine = "sing-box ($nodeCount)"
                             detail = if (nodeCount >= 2) {
@@ -191,7 +191,6 @@ class ZapretVpnService : VpnService() {
                                 tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                                 udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                                 dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                                smartDnsOn = true
                                 isIpv4OnlyEngine = true
                                 activeEngine = "WARP $transport"
                                 detail = "Полный игровой туннель: WARP MASQUE $transport (не-RU IP, TCP+UDP)"
@@ -206,23 +205,21 @@ class ZapretVpnService : VpnService() {
                             )
                         }
                     } else {
-                        updateStatus(VpnRunState.STARTING, "Проверяю доступность SmartDNS...", mode, false, "")
-                        val primary = prefs.defaultDoh
-                        report.record("DNS probe")
-                        val smartOk = probeResolver.isReachable(primary) ||
-                            (primary != DohProvider.XBOX_DNS && probeResolver.isReachable(DohProvider.XBOX_DNS)) ||
-                            (primary != DohProvider.COMSS_DNS && probeResolver.isReachable(DohProvider.COMSS_DNS)) ||
-                            (primary != DohProvider.CLOUDFLARE && probeResolver.isReachable(DohProvider.CLOUDFLARE))
-
-                        if (smartOk) {
+                        val provider = if (smartDnsOn) {
+                            updateStatus(VpnRunState.STARTING, "Проверяю доступность DNS…", mode, false, "")
+                            probeResolver.firstReachable { !destroyed && !stopRequested }
+                        } else DohProvider.CLOUDFLARE
+                        if (destroyed || stopRequested) return
+                        if (provider != null) {
+                            sessionProvider = provider
                             val chosen = resolveAndStartCiadpi(mode)
                             tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
                             udpUpstreamPort = 0
                             dohTunnelPort = 0
-                            smartDnsOn = true
                             isIpv4OnlyEngine = true
-                            activeEngine = "DPI + SmartDNS"
-                            detail = "ciadpi (${chosen.id}) + SmartDNS ($scopeLabel)"
+                            activeEngine = if (smartDnsOn) "DPI + SmartDNS" else "DPI"
+                            detail = if (smartDnsOn) "ciadpi (${chosen.id}) + SmartDNS ($scopeLabel)"
+                                else "Только ciadpi (${chosen.id})"
                         } else {
                             val transport = if (hasUsqueBinary()) {
                                 tryStartUsqueWithFallback(probeResolver, mode)
@@ -232,7 +229,6 @@ class ZapretVpnService : VpnService() {
                                 tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                                 udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                                 dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                                smartDnsOn = true
                                 isIpv4OnlyEngine = true
                                 activeEngine = "WARP $transport"
                                 detail = "SmartDNS заблокирован → активен WARP MASQUE $transport (TCP+UDP)"
@@ -242,7 +238,6 @@ class ZapretVpnService : VpnService() {
                                     tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                                     udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                                     dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                                    smartDnsOn = true
                                     isIpv4OnlyEngine = false
                                     activeEngine = "sing-box ($nodeCount)"
                                     detail = "Анти-БС: sing-box ($nodeCount узел/узла, TCP+UDP + DoH)"
@@ -275,7 +270,6 @@ class ZapretVpnService : VpnService() {
                     tcpUpstreamPort = 0
                     udpUpstreamPort = 0
                     dohTunnelPort = 0
-                    smartDnsOn = true
                     isIpv4OnlyEngine = true
                     activeEngine = "SmartDNS"
                     detail = "SmartDNS ($scopeLabel) • мин. расход батареи"
@@ -294,7 +288,6 @@ class ZapretVpnService : VpnService() {
                     tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                     udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                     dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                    smartDnsOn = true
                     isIpv4OnlyEngine = true
                     activeEngine = "WARP $transport"
                     detail = "WARP MASQUE $transport • полный TCP+UDP не-RU туннель"
@@ -310,7 +303,6 @@ class ZapretVpnService : VpnService() {
                     tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                     udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                     dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                    smartDnsOn = true
                     isIpv4OnlyEngine = false
                     activeEngine = "sing-box ($nodeCount)"
                     detail = if (nodeCount >= 2) {
@@ -325,7 +317,6 @@ class ZapretVpnService : VpnService() {
                     tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
                     udpUpstreamPort = 0
                     dohTunnelPort = 0
-                    smartDnsOn = false
                     isIpv4OnlyEngine = true
                     activeEngine = "DPI"
                     detail = "Только DPI-обход (${chosen.id})"
@@ -336,8 +327,8 @@ class ZapretVpnService : VpnService() {
             val liveResolver = SmartDohResolver(
                 protectSocket = { sock -> protect(sock) },
                 smartDnsEnabled = { smartDnsOn },
-                smartDnsScope = { prefs.smartDnsScope },
-                defaultProvider = { prefs.defaultDoh },
+                smartDnsScope = { scope },
+                defaultProvider = { sessionProvider },
                 customDoh = customDoh,
                 upstreamSocksPort = { dohTunnelPort },
                 suppressIpv6Aaaa = { suppressIpv6 }
@@ -364,6 +355,8 @@ class ZapretVpnService : VpnService() {
             // Build Android VPN TUN interface (capture IPv6 too when blockIpv6Leak enabled!)
             val builder = Builder()
                 .setSession("ZapretHub")
+                // Inherit the actual data limits of Wi-Fi or mobile instead of always forcing metered.
+                .setMetered(false)
                 .setMtu(BypassConfig.TUN_MTU)
                 .addAddress(BypassConfig.TUN_IPV4, 30)
                 .addRoute("0.0.0.0", 0)
@@ -417,7 +410,7 @@ class ZapretVpnService : VpnService() {
             updateStatus(VpnRunState.RUNNING, detail, mode, smartDnsOn, activeEngine, liveSocks)
             updateNotification(detail)
             requestTileRefresh()
-            report.record("TUN started")
+            report.record("TUN $activeEngine / DNS ${if (smartDnsOn) sessionProvider.id else "standard"}")
             val session = _status.value
             healthJob = serviceScope.launch {
                 delay(1500)

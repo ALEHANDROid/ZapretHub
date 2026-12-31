@@ -12,6 +12,12 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -41,51 +47,62 @@ class LocalSocksDnsMux(
 ) {
     private val running = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool()
-    private val dnsExecutor = Executors.newFixedThreadPool(8)
+    private val dnsExecutor = ThreadPoolExecutor(
+        8, 8, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(128)
+    )
     private val connPermits = Semaphore(MAX_CONCURRENT_CLIENTS)
     private val activeSockets: MutableSet<Socket> = Collections.synchronizedSet(HashSet())
     private val activeUdpSockets: MutableSet<DatagramSocket> = Collections.synchronizedSet(HashSet())
     private var serverSocket: ServerSocket? = null
 
-    @Volatile
-    var lastDnsQueries: Long = 0
-        private set
+    private val dnsQueries = AtomicLong()
+    val lastDnsQueries: Long get() = dnsQueries.get()
+    internal val boundPort: Int get() = checkNotNull(serverSocket).localPort
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         val ss = ServerSocket()
-        ss.reuseAddress = true
-        ss.bind(InetSocketAddress(loopback, listenPort), 128)
-        serverSocket = ss
+        try {
+            ss.reuseAddress = true
+            ss.bind(InetSocketAddress(loopback, listenPort), 128)
+            serverSocket = ss
+        } catch (e: IOException) {
+            ss.close()
+            running.set(false)
+            throw e
+        }
 
         executor.execute {
             while (running.get()) {
-                val client = try {
-                    ss.accept()
-                } catch (_: IOException) {
-                    break
-                }
+                val client = try { ss.accept() } catch (_: IOException) { break }
                 if (!connPermits.tryAcquire()) {
-                    try { client.close() } catch (_: Exception) {}
+                    client.close()
                     continue
                 }
                 activeSockets.add(client)
-                executor.execute {
-                    try {
-                        handleClient(client)
-                    } catch (_: Exception) {
-                    } finally {
-                        activeSockets.remove(client)
-                        try { client.close() } catch (_: Exception) {}
-                        connPermits.release()
+                try {
+                    executor.execute {
+                        try {
+                            if (running.get()) handleClient(client)
+                        } catch (_: IOException) {
+                        } finally {
+                            activeSockets.remove(client)
+                            runCatching { client.close() }
+                            connPermits.release()
+                        }
                     }
+                } catch (_: RejectedExecutionException) {
+                    activeSockets.remove(client)
+                    client.close()
+                    connPermits.release()
+                    break
                 }
             }
         }
     }
 
     fun verifyLocalHandshake() {
-        val port = checkNotNull(serverSocket).localPort
+        val port = boundPort
         try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress("127.0.0.1", port), 2000)
@@ -171,7 +188,7 @@ class LocalSocksDnsMux(
                 if (qLen !in 12..4096) break
                 val query = ByteArray(qLen)
                 clientIn.readFully(query)
-                lastDnsQueries++
+                dnsQueries.incrementAndGet()
                 val resp = dohResolver.resolveRawQuery(query)
                 clientOut.write((resp.size ushr 8) and 0xFF)
                 clientOut.write(resp.size and 0xFF)
@@ -208,7 +225,9 @@ class LocalSocksDnsMux(
 
         val upstream = Socket()
         activeSockets.add(upstream)
+        var connected = false
         try {
+            if (!running.get()) return
             upstream.tcpNoDelay = true
             upstream.soTimeout = 15000
             if (tcpUpstreamPort > 0) {
@@ -249,25 +268,25 @@ class LocalSocksDnsMux(
                 clientOut.flush()
                 if (rep != 0x00) return
             } else {
-                protectTcp(upstream)
+                if (!protectTcp(upstream)) throw IOException("Cannot protect TCP socket")
                 val dst = InetAddress.getByName(target.hostString)
                 upstream.connect(InetSocketAddress(dst, port), 8000)
                 clientOut.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 clientOut.flush()
             }
 
-            client.soTimeout = 0
-            upstream.soTimeout = 0
-
-            val upToClient = executor.submit {
-                relayStream(upstream.getInputStream(), clientOut)
-                try { client.shutdownOutput() } catch (_: Exception) {}
+            connected = true
+            client.soTimeout = IDLE_CHECK_MS
+            upstream.soTimeout = IDLE_CHECK_MS
+            val lastActivity = AtomicLong(System.nanoTime())
+            val download = executor.submit {
+                relayStream(upstream, client, lastActivity)
             }
-            relayStream(clientIn, upstream.getOutputStream())
-            try { upstream.shutdownOutput() } catch (_: Exception) {}
-            try { upToClient.get() } catch (_: Exception) {}
+            relayStream(client, upstream, lastActivity)
+            // A half-close after a request must not discard the remainder of the response.
+            download.get()
         } catch (_: Exception) {
-            try { sendConnectError(clientOut) } catch (_: Exception) {}
+            if (!connected) runCatching { sendConnectError(clientOut) }
         } finally {
             activeSockets.remove(upstream)
             try { upstream.close() } catch (_: Exception) {}
@@ -316,159 +335,158 @@ class LocalSocksDnsMux(
     }
 
     private fun handleUdpAssociate(client: Socket, clientIn: InputStream, clientOut: OutputStream) {
-        val relaySocket = DatagramSocket(0, loopback)
-        var upCtrl: Socket? = null
-        var upstreamUdpTarget: InetSocketAddress? = null
-
-        val outboundSocket = if (udpUpstreamPort > 0) {
-            val assoc = openUpstreamUdpAssociate(udpUpstreamPort)
-            if (assoc != null) {
-                upCtrl = assoc.first
-                upstreamUdpTarget = assoc.second
-                activeSockets.add(upCtrl)
-                DatagramSocket()
-            } else {
-                DatagramSocket().also { protectUdp(it) }
-            }
-        } else {
-            DatagramSocket().also { protectUdp(it) }
-        }
-
-        activeUdpSockets.add(relaySocket)
-        activeUdpSockets.add(outboundSocket)
-
-        val relayPort = relaySocket.localPort
-        clientOut.write(
-            byteArrayOf(
-                0x05, 0x00, 0x00, 0x01,
-                127, 0, 0, 1,
-                ((relayPort ushr 8) and 0xFF).toByte(),
-                (relayPort and 0xFF).toByte()
-            )
-        )
-        clientOut.flush()
-
-        val alive = AtomicBoolean(true)
-        val lastClientAddr = AtomicReference<SocketAddress?>(null)
-        val upTarget = upstreamUdpTarget
-
-        val inboundTask = executor.submit {
-            val buf = ByteArray(65535)
-            while (running.get() && alive.get()) {
-                val pkt = DatagramPacket(buf, buf.size)
-                try {
-                    relaySocket.receive(pkt)
-                } catch (_: IOException) {
-                    break
+        DatagramSocket(0, loopback).use { relay ->
+            activeUdpSockets.add(relay)
+            try {
+                if (!running.get()) return
+                val port = relay.localPort
+                clientOut.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, (port ushr 8).toByte(), port.toByte()))
+                clientOut.flush()
+                executor.execute { relayDatagrams(relay) }
+                client.soTimeout = 0
+                val tmp = ByteArray(16)
+                while (running.get() && clientIn.read(tmp) >= 0) {
+                    // The client owns this association until it closes the TCP control socket.
                 }
-                lastClientAddr.set(pkt.socketAddress)
-                val parsed = parseUdpHeader(pkt.data, pkt.offset, pkt.length) ?: continue
-                if (parsed.frag != 0) continue
-
-                if (parsed.dstPort == 53) {
-                    lastDnsQueries++
-                    val clientSockAddr = pkt.socketAddress
-                    val headerPrefix = parsed.headerCopy
-                    val payload = parsed.payload
-                    dnsExecutor.execute {
-                        try {
-                            val dnsResp = dohResolver.resolveRawQuery(payload)
-                            val outBytes = ByteArray(headerPrefix.size + dnsResp.size)
-                            System.arraycopy(headerPrefix, 0, outBytes, 0, headerPrefix.size)
-                            System.arraycopy(dnsResp, 0, outBytes, headerPrefix.size, dnsResp.size)
-                            synchronized(relaySocket) {
-                                if (!relaySocket.isClosed) {
-                                    relaySocket.send(DatagramPacket(outBytes, outBytes.size, clientSockAddr))
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                } else if (upTarget != null) {
-                    // Full-tunnel UDP relay via usque / sing-box (keeps QUIC & games tunneled!)
-                    try {
-                        val copy = pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
-                        outboundSocket.send(DatagramPacket(copy, copy.size, upTarget))
-                    } catch (_: Exception) {}
-                } else {
-                    // In DPI mode (no UDP tunnel), drop IPv6 UDP leaks and optionally drop QUIC/443
-                    // so YouTube/Discord/browsers instantly fall back to TCP+TLS through ciadpi.
-                    if (blockIpv6Connect && parsed.addr.atyp == 0x04) continue
-                    if (dropQuicInDpiMode && tcpUpstreamPort > 0 && parsed.dstPort == 443) continue
-                    try {
-                        val dst = InetAddress.getByName(parsed.addr.hostString)
-                        outboundSocket.send(DatagramPacket(parsed.payload, parsed.payload.size, dst, parsed.dstPort))
-                    } catch (_: Exception) {}
-                }
+            } finally {
+                activeUdpSockets.remove(relay)
             }
-        }
-
-        val outboundTask = executor.submit {
-            val buf = ByteArray(65535)
-            while (running.get() && alive.get()) {
-                val pkt = DatagramPacket(buf, buf.size)
-                try {
-                    outboundSocket.receive(pkt)
-                } catch (_: IOException) {
-                    break
-                }
-                val clientSockAddr = lastClientAddr.get() ?: continue
-                val outBytes = if (upTarget != null) {
-                    pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
-                } else {
-                    val srcBytes = pkt.address.address
-                    val atyp = if (srcBytes.size == 16) 0x04 else 0x01
-                    val header = ByteArray(6 + srcBytes.size)
-                    header[3] = atyp.toByte()
-                    System.arraycopy(srcBytes, 0, header, 4, srcBytes.size)
-                    header[4 + srcBytes.size] = ((pkt.port ushr 8) and 0xFF).toByte()
-                    header[5 + srcBytes.size] = (pkt.port and 0xFF).toByte()
-                    ByteArray(header.size + pkt.length).also { merged ->
-                        System.arraycopy(header, 0, merged, 0, header.size)
-                        System.arraycopy(pkt.data, pkt.offset, merged, header.size, pkt.length)
-                    }
-                }
-                try {
-                    synchronized(relaySocket) {
-                        if (!relaySocket.isClosed) {
-                            relaySocket.send(DatagramPacket(outBytes, outBytes.size, clientSockAddr))
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-
-        try {
-            client.soTimeout = 0
-            val tmp = ByteArray(16)
-            while (running.get() && clientIn.read(tmp) >= 0) {
-                // Keep alive until TCP control socket closes
-            }
-        } catch (_: Exception) {
-        } finally {
-            alive.set(false)
-            activeUdpSockets.remove(relaySocket)
-            activeUdpSockets.remove(outboundSocket)
-            if (upCtrl != null) {
-                activeSockets.remove(upCtrl)
-                try { upCtrl.close() } catch (_: Exception) {}
-            }
-            try { relaySocket.close() } catch (_: Exception) {}
-            try { outboundSocket.close() } catch (_: Exception) {}
-            inboundTask.cancel(true)
-            outboundTask.cancel(true)
         }
     }
 
-    private fun relayStream(input: InputStream, output: OutputStream) {
-        val buf = ByteArray(16384)
+    private fun replyToDns(relay: DatagramSocket, peer: SocketAddress, parts: UdpPacketParts) {
+        dnsQueries.incrementAndGet()
         try {
-            while (running.get()) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                output.write(buf, 0, n)
-                output.flush()
+            dnsExecutor.execute {
+                if (relay.isClosed || !running.get()) return@execute
+                try {
+                    val response = parts.headerCopy + dohResolver.resolveRawQuery(parts.payload)
+                    relay.send(DatagramPacket(response, response.size, peer))
+                } catch (_: IOException) {}
             }
-        } catch (_: Exception) {}
+        } catch (_: RejectedExecutionException) {
+            // A burst of stale requests must not terminate the association or grow an unbounded queue.
+        }
+    }
+
+    private fun relayDatagrams(relay: DatagramSocket) {
+        val peer = AtomicReference<SocketAddress?>(null)
+        val buf = ByteArray(65535)
+        var outbound: DatagramSocket? = null
+        var control: Socket? = null
+        var target: InetSocketAddress? = null
+        var upstreamUnavailable = false
+        try {
+            while (running.get() && !relay.isClosed) {
+                val packet = DatagramPacket(buf, buf.size)
+                relay.receive(packet)
+                val parsed = parseUdpHeader(packet.data, packet.offset, packet.length) ?: continue
+                if (parsed.frag != 0) continue
+                if (parsed.dstPort == 53) {
+                    replyToDns(relay, packet.socketAddress, parsed)
+                    continue
+                }
+                if (udpUpstreamPort == 0) {
+                    if (blockIpv6Connect && parsed.addr.atyp == 0x04) continue
+                    if (dropQuicInDpiMode && tcpUpstreamPort > 0 && parsed.dstPort == 443) continue
+                }
+                if (upstreamUnavailable) continue
+                peer.set(packet.socketAddress)
+
+                // DNS-only flows need neither a UDP tunnel handshake nor another thread/socket.
+                if (outbound == null) {
+                    if (udpUpstreamPort > 0) {
+                        val association = openUpstreamUdpAssociate(udpUpstreamPort)
+                        if (association == null) {
+                            // Never switch a requested full tunnel to a direct UDP connection.
+                            upstreamUnavailable = true
+                            continue
+                        }
+                        control = association.first
+                        activeSockets.add(control)
+                        target = association.second
+                    }
+                    val socket = DatagramSocket()
+                    outbound = socket
+                    activeUdpSockets.add(socket)
+                    if (!running.get() || relay.isClosed) break
+                    if (target == null && !protectUdp(socket)) {
+                        upstreamUnavailable = true
+                        continue
+                    }
+                    socket.receiveBufferSize = 512 * 1024
+                    if (target != null) socket.connect(target)
+                    val tunneled = target != null
+                    executor.execute { receiveDatagrams(socket, relay, peer, tunneled) }
+                }
+
+                try {
+                    if (target != null) {
+                        outbound.send(DatagramPacket(buf, packet.length, target))
+                    } else {
+                        val dst = InetAddress.getByName(parsed.addr.hostString)
+                        outbound.send(DatagramPacket(parsed.payload, parsed.payload.size, dst, parsed.dstPort))
+                    }
+                } catch (_: IOException) {}
+            }
+        } catch (_: IOException) {
+        } catch (_: RejectedExecutionException) {
+        } finally {
+            outbound?.let { activeUdpSockets.remove(it); it.close() }
+            control?.let { activeSockets.remove(it); runCatching { it.close() } }
+        }
+    }
+
+    private fun receiveDatagrams(
+        socket: DatagramSocket,
+        relay: DatagramSocket,
+        peer: AtomicReference<SocketAddress?>,
+        tunneled: Boolean
+    ) {
+        // Reserve headroom so the SOCKS5 header can be added without copying each payload.
+        val buf = ByteArray(22 + 65535)
+        try {
+            while (running.get() && !relay.isClosed) {
+                val pkt = DatagramPacket(buf, 22, buf.size - 22)
+                socket.receive(pkt)
+                val client = peer.get() ?: continue
+                var start = 22
+                if (!tunneled) {
+                    val ip = pkt.address.address
+                    start -= 6 + ip.size
+                    buf.fill(0, start, start + 3)
+                    buf[start + 3] = if (ip.size == 16) 4 else 1
+                    ip.copyInto(buf, start + 4)
+                    buf[20] = (pkt.port ushr 8).toByte()
+                    buf[21] = pkt.port.toByte()
+                }
+                relay.send(DatagramPacket(buf, start, pkt.length + 22 - start, client))
+            }
+        } catch (_: IOException) {}
+    }
+
+    private fun relayStream(from: Socket, to: Socket, lastActivity: AtomicLong) {
+        try {
+            val input = from.getInputStream()
+            val output = to.getOutputStream()
+            val buf = ByteArray(32 * 1024)
+            while (running.get()) {
+                val n = try { input.read(buf) } catch (e: SocketTimeoutException) {
+                    if (System.nanoTime() - lastActivity.get() >= IDLE_TIMEOUT_NS) throw e
+                    continue
+                }
+                if (n < 0) {
+                    to.shutdownOutput()
+                    return
+                }
+                lastActivity.set(System.nanoTime())
+                output.write(buf, 0, n)
+            }
+        } catch (_: IOException) {
+            // A reset or failed write must also wake the peer blocked in read().
+            runCatching { from.close() }
+            runCatching { to.close() }
+        }
     }
 
     private fun sendConnectError(output: OutputStream) {
@@ -556,5 +574,7 @@ class LocalSocksDnsMux(
         // Match the IPv4 address in the hev configuration and UDP ASSOCIATE reply.
         private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         private const val MAX_CONCURRENT_CLIENTS = 256
+        private const val IDLE_CHECK_MS = 30_000
+        private val IDLE_TIMEOUT_NS = TimeUnit.MINUTES.toNanos(5)
     }
 }

@@ -7,19 +7,16 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-/**
- * Pure-Kotlin RFC 8484 DNS-over-HTTPS resolver with universal RU geo-block bypass:
- * - Supports ALL_NON_RU scope (default) so ANY game geo-blocking RU gets SmartDNS automatically!
- * - Multi-SmartDNS failover: Custom DoH -> Xbox-DNS DoH -> Comss.one DoH -> Cloudflare DoH.
- * - .ru / .su / .рф stay fast via Yandex DoH.
- * - Supports tunneling DoH HTTPS requests through a local SOCKS5 upstream (usque / sing-box)
- *   so DNS still resolves even under strict mobile-carrier IP whitelists!
- */
+/** Per-VPN DNS-over-HTTPS resolver. Identical concurrent queries share one upstream request. */
 class SmartDohResolver(
     private val protectSocket: (Socket) -> Boolean,
     private val smartDnsEnabled: () -> Boolean,
@@ -27,12 +24,17 @@ class SmartDohResolver(
     private val defaultProvider: () -> DohProvider,
     private val customDoh: () -> CustomDohEndpoint? = { null },
     private val upstreamSocksPort: () -> Int = { 0 },
-    private val suppressIpv6Aaaa: () -> Boolean = { true }
+    private val suppressIpv6Aaaa: () -> Boolean = { true },
+    transport: ((String, String, String, ByteArray, Int) -> ByteArray?)? = null
 ) {
     private data class CacheEntry(val response: ByteArray, val expiresAtMs: Long)
 
     private val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
     private val random = SecureRandom()
+    private val post = transport ?: ::tryHttpsDohPost
+    private val inFlight = ConcurrentHashMap<String, CompletableFuture<ByteArray>>()
+    private val retryAfter = ConcurrentHashMap<String, Long>()
+    private fun nowMs() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
     private val cacheLock = Any()
     private val cache = object : LinkedHashMap<String, CacheEntry>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
@@ -41,44 +43,53 @@ class SmartDohResolver(
 
     fun clearCache() {
         synchronized(cacheLock) { cache.clear() }
+        retryAfter.clear()
     }
 
     fun resolveRawQuery(query: ByteArray): ByteArray {
         if (query.size < 12) return buildErrorResponse(query, rcode = 1)
         val qInfo = parseQuestion(query) ?: return buildErrorResponse(query, rcode = 1)
 
-        // Prevent IPv6 bypass/blackhole on mobile carriers when running IPv4-only engine
-        if (qInfo.qtype == 28 && suppressIpv6Aaaa() && !BypassConfig.isRussianDomain(qInfo.name)) {
-            return buildEmptyNoErrorResponse(query)
-        }
+        if (qInfo.qtype == 28 && suppressIpv6Aaaa()) return buildEmptyNoErrorResponse(query)
 
-        val cacheKey = "${qInfo.name.lowercase()}:${qInfo.qtype}:${qInfo.qclass}"
-        val now = System.currentTimeMillis()
-        synchronized(cacheLock) {
-            val hit = cache[cacheKey]
-            if (hit != null && hit.expiresAtMs > now && hit.response.size >= 2) {
-                val copy = hit.response.copyOf()
-                copy[0] = query[0]
-                copy[1] = query[1]
-                return copy
+        // Keep flags, question case and EDNS options distinct. Only the transaction ID may vary.
+        val key = Base64.getEncoder().encodeToString(query.copyOfRange(2, query.size))
+        val pending = CompletableFuture<ByteArray>()
+        val existing = synchronized(cacheLock) {
+            val hit = cache[key]
+            if (hit != null && hit.expiresAtMs > nowMs()) return withId(hit.response, query)
+            inFlight.putIfAbsent(key, pending)
+        }
+        if (existing != null) {
+            return try {
+                withId(existing.get(6, TimeUnit.SECONDS), query)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                buildErrorResponse(query, rcode = 2)
+            } catch (_: Exception) {
+                buildErrorResponse(query, rcode = 2)
             }
         }
 
-        val resp = resolveAcrossFailover(qInfo.name, query)
-            ?: return buildErrorResponse(query, rcode = 2) // SERVFAIL
-
-        val ttlSec = extractMinTtl(resp).coerceIn(30L, 300L)
-        val rcode = resp[3].toInt() and 0x0F
-        if (rcode == 0) {
-            synchronized(cacheLock) {
-                cache[cacheKey] = CacheEntry(resp.copyOf(), now + ttlSec * 1000L)
+        try {
+            val response = resolveAcrossFailover(qInfo.name, query) ?: buildErrorResponse(query, rcode = 2)
+            val ttl = extractMinTtl(response).coerceAtMost(300L)
+            if ((response[3].toInt() and 15) == 0 && ttl > 0) {
+                synchronized(cacheLock) {
+                    cache[key] = CacheEntry(response, nowMs() + ttl * 1000L)
+                }
             }
+            pending.complete(response)
+            return withId(response, query)
+        } finally {
+            if (!pending.isDone) pending.complete(buildErrorResponse(query, rcode = 2))
+            inFlight.remove(key, pending)
         }
+    }
 
-        val patched = resp.copyOf()
-        patched[0] = query[0]
-        patched[1] = query[1]
-        return patched
+    private fun withId(response: ByteArray, query: ByteArray) = response.copyOf().apply {
+        this[0] = query[0]
+        this[1] = query[1]
     }
 
     fun probeIpv4(domain: String, provider: DohProvider, viaSocksPort: Int = 0): List<String> {
@@ -90,6 +101,18 @@ class SmartDohResolver(
 
     fun isReachable(provider: DohProvider, viaSocksPort: Int = 0): Boolean =
         probeIpv4("supercell.com", provider, viaSocksPort).isNotEmpty()
+
+    private fun providers() = listOf(
+        defaultProvider(), DohProvider.XBOX_DNS, DohProvider.COMSS_DNS, DohProvider.CLOUDFLARE
+    ).distinct()
+
+    internal fun firstReachable(keepChecking: () -> Boolean): DohProvider? {
+        for (provider in providers()) {
+            if (!keepChecking()) return null
+            if (isReachable(provider)) return provider
+        }
+        return null
+    }
 
     private fun resolveAcrossFailover(domain: String, query: ByteArray): ByteArray? {
         val tunnelPort = upstreamSocksPort()
@@ -109,12 +132,7 @@ class SmartDohResolver(
                 if (tunnelPort > 0) queryCustomEndpoint(custom, query, 0)?.let { return it }
             }
 
-            val order = buildList {
-                add(defaultProvider())
-                if (DohProvider.XBOX_DNS !in this) add(DohProvider.XBOX_DNS)
-                if (DohProvider.COMSS_DNS !in this) add(DohProvider.COMSS_DNS)
-                if (DohProvider.CLOUDFLARE !in this) add(DohProvider.CLOUDFLARE)
-            }
+            val order = providers()
 
             // When an anti-whitelist upstream tunnel (usque/sing-box) is active, prefer tunneling DoH through it
             if (tunnelPort > 0) {
@@ -128,32 +146,47 @@ class SmartDohResolver(
             return null
         }
 
-        // 3. Non-SmartDNS domain
-        val primary = defaultProvider()
-        if (tunnelPort > 0) {
-            queryProvider(primary, query, tunnelPort)?.let { return it }
-            queryProvider(DohProvider.CLOUDFLARE, query, tunnelPort)?.let { return it }
-        }
-        queryProvider(primary, query, 0)?.let { return it }
-        return queryProvider(DohProvider.CLOUDFLARE, query, 0)
+        // A disabled SmartDNS switch or a domain outside the selected catalog must
+        // not silently use the same SmartDNS provider as the enabled mode.
+        val standard = defaultProvider().takeIf { it == DohProvider.YANDEX } ?: DohProvider.CLOUDFLARE
+        if (tunnelPort > 0) queryProvider(standard, query, tunnelPort)?.let { return it }
+        return queryProvider(standard, query, 0)
     }
 
     private fun queryCustomEndpoint(ep: CustomDohEndpoint, dnsPayload: ByteArray, socksPort: Int): ByteArray? {
-        if (ep.bootstrapIps.isNotEmpty()) {
-            for (ip in ep.bootstrapIps) {
-                tryHttpsDohPost(ip, ep.host, ep.path, dnsPayload, socksPort)?.let { return it }
-            }
+        for (ip in ep.bootstrapIps + ep.host) {
+            exchange(ip, ep.host, ep.path, dnsPayload, socksPort)?.let { return it }
         }
-        // Resolve by hostname via tunnel (if active) or OS DNS fallback
-        return tryHttpsDohPost(ep.host, ep.host, ep.path, dnsPayload, socksPort)
+        return null
     }
 
     private fun queryProvider(provider: DohProvider, dnsPayload: ByteArray, socksPort: Int): ByteArray? {
         for (ip in provider.bootstrapIps) {
-            val result = tryHttpsDohPost(ip, provider.host, provider.path, dnsPayload, socksPort)
-            if (result != null && result.size >= 12) return result
+            exchange(ip, provider.host, provider.path, dnsPayload, socksPort)?.let { return it }
         }
         return null
+    }
+
+    private fun exchange(ip: String, host: String, path: String, query: ByteArray, port: Int): ByteArray? {
+        if (Thread.currentThread().isInterrupted) return null
+        val route = "$host/$ip/$port"
+        if ((retryAfter[route] ?: Long.MIN_VALUE) > nowMs()) return null
+        val response = post(ip, host, path, query, port)
+        if (response == null) {
+            // A grid of thumbnails should not pay the same network timeout for every hostname.
+            retryAfter[route] = nowMs() + 30_000L
+            return null
+        }
+        retryAfter.remove(route)
+        if (response.size < 12 || response[0] != query[0] || response[1] != query[1]) return null
+        val flags = response[2].toInt() and 0xff
+        val rcode = response[3].toInt() and 15
+        if (flags and 0x82 != 0x80 || (rcode != 0 && rcode != 3)) return null
+        val q = parseQuestion(query) ?: return null
+        val answer = parseQuestion(response) ?: return null
+        if (!answer.name.equals(q.name, ignoreCase = true) || answer.qtype != q.qtype || answer.qclass != q.qclass)
+            return null
+        return response
     }
 
     private fun tryHttpsDohPost(
@@ -171,7 +204,7 @@ class SmartDohResolver(
                 rawSocket.connect(InetSocketAddress("127.0.0.1", socksPort), CONNECT_TIMEOUT_MS)
                 if (!performSocks5Connect(rawSocket, connectTarget, 443)) return null
             } else {
-                protectSocket(rawSocket)
+                if (!protectSocket(rawSocket)) return null
                 rawSocket.connect(InetSocketAddress(connectTarget, 443), CONNECT_TIMEOUT_MS)
             }
 
@@ -349,7 +382,7 @@ class SmartDohResolver(
 
     private fun parseQuestion(packet: ByteArray): DnsQuestion? {
         val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
-        if (qdCount < 1) return null
+        if (qdCount != 1) return null
         var pos = 12
         val labels = mutableListOf<String>()
         var guard = 0
@@ -387,9 +420,9 @@ class SmartDohResolver(
             val rdlen = ((buf[pos + 8].toInt() and 0xFF) shl 8) or (buf[pos + 9].toInt() and 0xFF)
             pos += 10 + rdlen
             if (pos > buf.size) break
-            if (ttl in 1 until minTtl) minTtl = ttl
+            minTtl = minOf(minTtl, ttl)
         }
-        return if (minTtl == Long.MAX_VALUE) 60L else minTtl
+        return if (minTtl == Long.MAX_VALUE) 0L else minTtl
     }
 
     private fun skipName(buf: ByteArray, start: Int): Int {
@@ -406,8 +439,9 @@ class SmartDohResolver(
     }
 
     private fun buildErrorResponse(query: ByteArray, rcode: Int): ByteArray {
-        val out = ByteArray(maxOf(12, query.size))
-        if (query.size >= 12) System.arraycopy(query, 0, out, 0, query.size)
+        val end = if (query.size >= 12 && parseQuestion(query) != null) skipName(query, 12) + 4 else 12
+        val out = query.copyOf(end)
+        if (end == 12) { out[4] = 0; out[5] = 0 }
         val rd = if (query.size >= 3) query[2].toInt() and 0x01 else 0
         out[2] = (0x80 or rd).toByte()
         out[3] = (0x80 or (rcode and 0x0F)).toByte()
@@ -467,7 +501,7 @@ class SmartDohResolver(
         private const val MAX_CACHE_ENTRIES = 1000
         private const val MAX_HEADER_BYTES = 8192
         private const val MAX_DNS_BODY_BYTES = 8192
-        private const val CONNECT_TIMEOUT_MS = 3500
-        private const val READ_TIMEOUT_MS = 4500
+        private const val CONNECT_TIMEOUT_MS = 2000
+        private const val READ_TIMEOUT_MS = 2500
     }
 }
