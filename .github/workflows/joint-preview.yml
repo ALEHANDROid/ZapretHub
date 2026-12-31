@@ -1,0 +1,70 @@
+name: Joint preview (Windows + Android Debug)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag
+        required: true
+      windows_run:
+        description: Joint release run with a successful Windows build
+        required: true
+      android_run:
+        description: Successful Android CI run
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.release_tag }}
+      WINDOWS_RUN: ${{ inputs.windows_run }}
+      ANDROID_RUN: ${{ inputs.android_run }}
+    steps:
+      - name: Require CI artifacts from the same tagged commit
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WINDOWS_RUN" =~ ^[0-9]+$ && "$ANDROID_RUN" =~ ^[0-9]+$ ]]
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          for run in "$WINDOWS_RUN" "$ANDROID_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" > run.json
+            jq -e --arg sha "$sha" '.head_sha == $sha and .event == "push"' run.json
+            if [[ "$run" == "$ANDROID_RUN" ]]; then
+              jq -e '.path == ".github/workflows/android.yml" and .conclusion == "success"' run.json
+            else
+              jq -e '.path == ".github/workflows/release.yml"' run.json
+              gh api "repos/$GH_REPO/actions/runs/$run/jobs" | jq -e 'any(.jobs[]; .name == "build-windows" and .conclusion == "success")'
+            fi
+          done
+          gh run download "$WINDOWS_RUN" -n zaprethub-windows -D assets
+          gh run download "$ANDROID_RUN" -n ZapretHub-Android-debug -D android
+      - name: Verify binaries and publish joint prerelease
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -c ZapretHub.exe.sha256 ZapretHub-Portable.zip.sha256
+          unzip -p ZapretHub-Portable.zip ZapretHub.exe | cmp - ZapretHub.exe
+          cp ../android/app-universal-debug.apk ZapretHub-Android-debug.apk
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify ZapretHub-Android-debug.apk
+          "$tools/aapt" dump badging ZapretHub-Android-debug.apk > apk.txt
+          grep -F "versionName='${TAG#v}'" apk.txt
+          grep -F "name='io.github.alehandroid.zaprethub.debug'" apk.txt
+          sha256sum ZapretHub-Android-debug.apk > ZapretHub-Android-debug.apk.sha256
+          cat > notes.md <<'NOTES'
+          ### Windows 10 и 11 • x64
+          Скачайте **ZapretHub.exe** или распакуйте **ZapretHub-Portable.zip**. Внутри архива тот же EXE без пользовательских настроек. Сборка Release.
+
+          ### Android 10 и новее • тестовая сборка
+          Скачайте **ZapretHub-Android-debug.apk**. Универсальный APK с отладочной подписью устанавливается отдельно от стабильного приложения. Если подпись предыдущей тестовой сборки отличается, сохраните настройки перед её удалением.
+
+          Обе сборки созданы из одного коммита. Для каждого файла опубликована контрольная сумма SHA-256.
+          NOTES
+          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "ZapretHub $TAG • Windows + Android Preview" --notes-file notes.md ZapretHub.exe ZapretHub-Portable.zip ZapretHub-Android-debug.apk ZapretHub.exe.sha256 ZapretHub-Portable.zip.sha256 ZapretHub-Android-debug.apk.sha256
