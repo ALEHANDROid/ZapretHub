@@ -261,8 +261,9 @@ public static partial class NetworkHelpers
             var d = raw.Trim().ToLowerInvariant();
             if (d.StartsWith("http://", StringComparison.Ordinal)) d = d[7..];
             else if (d.StartsWith("https://", StringComparison.Ordinal)) d = d[8..];
-            var slash = d.IndexOf('/');
-            if (slash >= 0) d = d[..slash];
+            var end = d.AsSpan().IndexOfAny('/', '?', '#');
+            if (end >= 0) d = d[..end];
+            if (d.Contains('@')) continue;
             var colon = d.IndexOf(':');
             if (colon >= 0) d = d[..colon];
             if (d.StartsWith("*.", StringComparison.Ordinal)) d = d[2..];
@@ -429,7 +430,9 @@ public static class SafeZip
 
 public static class UsqueHelper
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ConfigLocks = new(StringComparer.OrdinalIgnoreCase);
+    // Fixed stripes serialize the same file without keeping paths or abandoned waiters alive.
+    private static readonly SemaphoreSlim[] ConfigLocks =
+        Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     public static bool HasValidConfig(string configPath)
     {
@@ -450,7 +453,10 @@ public static class UsqueHelper
         string configPath,
         CancellationToken ct)
     {
-        var gate = ConfigLocks.GetOrAdd(configPath, _ => new SemaphoreSlim(1, 1));
+        ct.ThrowIfCancellationRequested();
+        configPath = Path.GetFullPath(configPath);
+        var hash = (uint)StringComparer.OrdinalIgnoreCase.GetHashCode(configPath);
+        var gate = ConfigLocks[hash % ConfigLocks.Length];
         await gate.WaitAsync(ct);
         try
         {

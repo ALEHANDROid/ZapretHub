@@ -23,6 +23,8 @@ jobs:
   ###############################################################################
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.set-version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,7 +46,11 @@ jobs:
           $ver = ([xml](Get-Content src/ZapretHub/ZapretHub.csproj -Raw)).Project.PropertyGroup.Version
           if ($env:RELEASE_TAG -ne "v$ver") { throw "Select the release tag v$ver" }
           if (!(Select-String -Quiet -SimpleMatch "versionName = `"$ver`"" android/app/build.gradle.kts)) { throw "Android version mismatch" }
-          Write-Host "Joint release v$ver"
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Check Windows resource lifetime and input handling
+        if: hashFiles('tests/WindowsChecks/WindowsChecks.csproj') != ''
+        run: dotnet run --project tests/WindowsChecks -c Release
 
       - name: Publish single-file win-x64
         run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
@@ -287,29 +293,25 @@ jobs:
         with:
           fail_on_unmatched_files: true
           tag_name: ${{ env.RELEASE_TAG }}
-          name: ZapretHub ${{ env.RELEASE_TAG }}
+          name: ZapretHub ${{ needs.build-windows.outputs.version }} · Windows + Android
           body: |
-            ## 🚀 ZapretHub ${{ env.RELEASE_TAG }}
+            Обе платформы собраны из одного коммита. Контрольные суммы SHA-256 приложены к файлам выпуска.
 
-            Обе платформы используют общий номер версии. Для обновления Windows доступен ZIP. На Android выберите один из двух подписанных APK.
+            ### Скачать
 
-            ### 🪟 Windows (.NET, WPF, single-file)
-            - `ZapretHub.exe` — самодостаточный бинарник для win-x64
-            - `ZapretHub-Portable.zip` — тот же EXE в архиве без пользовательских данных
-            - `ZapretHub.exe.sha256` — контрольная сумма SHA-256
+            | Платформа | Файл |
+            |---|---|
+            | Windows x64 | [ZapretHub.exe](https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}/ZapretHub.exe) |
+            | Windows x64 | [ZapretHub-Portable.zip](https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}/ZapretHub-Portable.zip) |
+            | Android 10+ | [ZapretHub-Android.apk](https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}/ZapretHub-Android.apk) |
+            | Android arm64 | [ZapretHub-Android-arm64-v8a.apk](https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}/ZapretHub-Android-arm64-v8a.apk) |
 
-            ### 📱 Android (Kotlin, VpnService, без root)
-            - `ZapretHub-Android.apk` — универсальный APK
-            - `ZapretHub-Android-arm64-v8a.apk` — APK для arm64-v8a
-            - `*.sha256` — контрольные суммы для каждого APK
+            ### Установка
 
-            ### 📦 Установка
-            1. Скачайте нужный файл из раздела "Assets" ниже
-            2. Windows: запустите `ZapretHub.exe` (первый запуск требует прав администратора)
-            3. Android: установите APK, выдайте разрешение VPN, нажмите "ВКЛЮЧИТЬ"
+            - **Windows 10 и 11.** Скачайте EXE или распакуйте ZIP с тем же файлом. Ядро zapret2 устанавливается отдельно. Подтвердите запрос прав администратора.
+            - **Android.** Выберите один APK и подтвердите запрос VPN при подключении.
 
-            ### 🐛 Обратная связь
-            Сообщения об ошибках — в [GitHub Issues](https://github.com/ALEHANDROid/ZapretHub/issues).
+            [Windows](https://github.com/${{ github.repository }}/blob/main/docs/GUIDE.md) · [Android и лицензии](https://github.com/${{ github.repository }}/blob/main/android/README.md) · [Сообщить об ошибке](https://github.com/${{ github.repository }}/issues/new/choose)
           files: |
             release_artifacts/zaprethub-windows/ZapretHub.exe
             release_artifacts/zaprethub-windows/ZapretHub.exe.sha256

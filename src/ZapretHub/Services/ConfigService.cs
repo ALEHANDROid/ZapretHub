@@ -70,7 +70,11 @@ public static partial class ConfigService
         }
         catch { }
 
-        settings.ZapretDir = DetectZapretDir(settings.ZapretDir);
+        // A JSON null bypasses the non-null default initializers in HubSettings.
+        settings.ProxyDomains ??= [];
+        settings.GeoBypassDomains ??= [];
+        settings.GameTunnelExtraCidrs ??= [];
+        settings.ZapretDir = DetectZapretDir(settings.ZapretDir ?? "");
         settings.ProxyCorePath = DetectProxyCorePath(settings.ProxyCorePath);
         settings.PsiphonPath = DetectPsiphonPath(settings.PsiphonPath);
         return settings;

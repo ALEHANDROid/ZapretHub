@@ -58,13 +58,23 @@ jobs:
           grep -F "versionName='${TAG#v}'" apk.txt
           grep -F "name='io.github.alehandroid.zaprethub.debug'" apk.txt
           sha256sum ZapretHub-Android-debug.apk > ZapretHub-Android-debug.apk.sha256
-          cat > notes.md <<'NOTES'
-          ### Windows 10 и 11 • x64
-          Скачайте **ZapretHub.exe** или распакуйте **ZapretHub-Portable.zip**. Внутри архива тот же EXE без пользовательских настроек. Сборка Release.
+          base="https://github.com/$GH_REPO/releases/download/$TAG"
+          cat > notes.md <<NOTES
+          Обе платформы собраны из одного коммита. Контрольные суммы SHA-256 приложены к файлам выпуска.
 
-          ### Android 10 и новее • тестовая сборка
-          Скачайте **ZapretHub-Android-debug.apk**. Универсальный APK с отладочной подписью устанавливается отдельно от стабильного приложения. Если подпись предыдущей тестовой сборки отличается, сохраните настройки перед её удалением.
+          ### Скачать
 
-          Обе сборки созданы из одного коммита. Для каждого файла опубликована контрольная сумма SHA-256.
+          | Платформа | Файл |
+          |---|---|
+          | Windows x64 | [ZapretHub.exe]($base/ZapretHub.exe) |
+          | Windows x64 | [ZapretHub-Portable.zip]($base/ZapretHub-Portable.zip) |
+          | Android 10+ | [ZapretHub-Android-debug.apk]($base/ZapretHub-Android-debug.apk) |
+
+          ### Установка
+
+          - **Windows 10 и 11.** Скачайте EXE или распакуйте ZIP с тем же файлом. Ядро zapret2 устанавливается отдельно. Подтвердите запрос прав администратора.
+          - **Android.** Установите APK и подтвердите запрос VPN. Использована отладочная подпись. При несовпадении подписей сохраните настройки перед удалением старой версии.
+
+          [Windows](https://github.com/$GH_REPO/blob/main/docs/GUIDE.md) · [Android и лицензии](https://github.com/$GH_REPO/blob/main/android/README.md) · [Сообщить об ошибке](https://github.com/$GH_REPO/issues/new/choose)
           NOTES
-          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "ZapretHub $TAG • Windows + Android Preview" --notes-file notes.md ZapretHub.exe ZapretHub-Portable.zip ZapretHub-Android-debug.apk ZapretHub.exe.sha256 ZapretHub-Portable.zip.sha256 ZapretHub-Android-debug.apk.sha256
+          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "ZapretHub ${TAG#v} · Windows + Android · Preview" --notes-file notes.md ZapretHub.exe ZapretHub-Portable.zip ZapretHub-Android-debug.apk ZapretHub.exe.sha256 ZapretHub-Portable.zip.sha256 ZapretHub-Android-debug.apk.sha256

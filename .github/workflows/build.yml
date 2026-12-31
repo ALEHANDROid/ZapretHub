@@ -25,6 +25,9 @@ jobs:
       - name: Build Release
         run: dotnet build src/ZapretHub/ZapretHub.csproj -c Release --warnaserror
 
+      - name: Check Windows resource lifetime and input handling
+        run: dotnet run --project tests/WindowsChecks -c Release
+
       - name: Publish single-file win-x64
         run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
 
