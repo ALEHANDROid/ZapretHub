@@ -2,6 +2,7 @@ package io.github.alehandroid.zaprethub
 
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ActivityScenario
@@ -32,11 +33,20 @@ class StartupTest {
     private fun checkMediaTransfer() {
         val before = ZapretVpnService.transferredBytes()
         val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val fd = shell.executeShellCommand(
-            "printf 'GET /segment.bin HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' | " +
-                "toybox nc -w 6 -W 12 -q 12 10.0.2.2 18888"
-        )
-        val bytes = ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
+        if (Build.VERSION.SDK_INT < 34) error("The host fixture requires an API 34+ emulator")
+        val pipes = shell.executeShellCommandRwe("toybox timeout 20 toybox nc -w 6 10.0.2.2 18888")
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(pipes[2]).use { errors ->
+            ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use { input ->
+                ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use { output ->
+                    output.write("GET /segment.bin HTTP/1.0\r\nHost: localhost\r\n\r\n".toByteArray())
+                    output.flush()
+                    input.readBytes()
+                }
+            }.also {
+                val detail = errors.bufferedReader().readText().trim()
+                check(detail.isEmpty()) { "Emulator HTTP client failed. $detail" }
+            }
+        }
         val size = 1024 * 1024
         val offset = bytes.size - size
         check(offset in 16..4096) { "Unexpected media response length ${bytes.size}" }

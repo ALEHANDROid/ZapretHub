@@ -1,9 +1,6 @@
 package io.github.alehandroid.zaprethub.core
 
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
 import java.io.File
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
@@ -135,34 +132,12 @@ object CiadpiAutoTuner {
         var ssl: SSLSocket? = null
         return try {
             raw.soTimeout = 3500
-            raw.connect(InetSocketAddress("127.0.0.1", socksPort), 2000)
-            val out = raw.outputStream
-            val input = DataInputStream(raw.inputStream)
-
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) return 0
-
-            val hostBytes = target.host.toByteArray(Charsets.US_ASCII)
-            val req = ByteArrayOutputStream()
-            req.write(0x05); req.write(0x01); req.write(0x00); req.write(0x03)
-            req.write(hostBytes.size); req.write(hostBytes)
-            req.write(0x01); req.write(0xBB) // port 443
-            out.write(req.toByteArray())
-            out.flush()
-
-            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) return 0
-            input.readUnsignedByte()
-            when (input.readUnsignedByte()) {
-                0x01 -> input.skipBytes(4)
-                0x03 -> input.skipBytes(input.readUnsignedByte())
-                0x04 -> input.skipBytes(16)
-            }
-            input.skipBytes(2)
+            if (!raw.connectViaLocalSocks(socksPort, target.host, 443)) return 0
 
             ssl = sslFactory.createSocket(raw, target.host, 443, true) as SSLSocket
             val params = ssl.sslParameters
             params.serverNames = listOf(SNIHostName(target.host))
+            params.endpointIdentificationAlgorithm = "HTTPS"
             ssl.sslParameters = params
             ssl.soTimeout = 4000
             ssl.startHandshake()
@@ -171,15 +146,7 @@ object CiadpiAutoTuner {
             ssl.outputStream.write(httpReq.toByteArray(Charsets.US_ASCII))
             ssl.outputStream.flush()
 
-            val buf = ByteArray(4096)
-            var total = 0
-            val sIn = ssl.inputStream
-            while (total < 32_768) {
-                val n = sIn.read(buf)
-                if (n <= 0) break
-                total += n
-            }
-            total
+            HttpPayload.read(ssl.inputStream, 32_768, prefix = true)?.size ?: 0
         } catch (_: Exception) {
             0
         } finally {

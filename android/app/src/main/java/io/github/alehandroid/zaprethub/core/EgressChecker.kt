@@ -1,7 +1,5 @@
 package io.github.alehandroid.zaprethub.core
 
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import javax.net.ssl.HttpsURLConnection
@@ -33,8 +31,7 @@ object EgressChecker {
         return try {
             raw.soTimeout = 4500
             if (viaSocksPort > 0) {
-                raw.connect(InetSocketAddress("127.0.0.1", viaSocksPort), 3500)
-                if (!socks5Connect(raw, "1.1.1.1", 443)) {
+                if (!raw.connectViaLocalSocks(viaSocksPort, "1.1.1.1", 443, 3500)) {
                     return EgressInfo(ok = false, error = "SOCKS5 не отвечает")
                 }
             } else {
@@ -58,7 +55,7 @@ object EgressChecker {
             ssl.outputStream.write(req.toByteArray(Charsets.US_ASCII))
             ssl.outputStream.flush()
 
-            val body = ssl.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = HttpPayload.read(ssl.inputStream, 8192)?.toString(Charsets.UTF_8).orEmpty()
             val dt = System.currentTimeMillis() - t0
             var loc = ""
             var warp = ""
@@ -76,36 +73,6 @@ object EgressChecker {
         } finally {
             try { ssl?.close() } catch (_: Exception) {}
             try { raw.close() } catch (_: Exception) {}
-        }
-    }
-
-    private fun socks5Connect(socket: Socket, ipv4: String, port: Int): Boolean {
-        return try {
-            val out = socket.outputStream
-            val input = DataInputStream(socket.inputStream)
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) return false
-
-            val req = ByteArrayOutputStream()
-            req.write(0x05); req.write(0x01); req.write(0x00); req.write(0x01)
-            ipv4.split('.').forEach { req.write(it.toInt()) }
-            req.write((port ushr 8) and 0xFF); req.write(port and 0xFF)
-            out.write(req.toByteArray())
-            out.flush()
-
-            val ver = input.readUnsignedByte()
-            val rep = input.readUnsignedByte()
-            input.readUnsignedByte()
-            when (input.readUnsignedByte()) {
-                0x01 -> input.skipBytes(4)
-                0x03 -> input.skipBytes(input.readUnsignedByte())
-                0x04 -> input.skipBytes(16)
-            }
-            input.skipBytes(2)
-            ver == 0x05 && rep == 0x00
-        } catch (_: Exception) {
-            false
         }
     }
 }

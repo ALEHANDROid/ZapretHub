@@ -381,7 +381,7 @@
                         android:layout_height="48dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:text="Проверить DNS"
+                        android:text="Проверить сеть"
                         android:paddingHorizontal="6dp"
                         android:textAllCaps="false"
                         android:textSize="12sp"
@@ -410,7 +410,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Проверьте доступность DNS или поделитесь отчётом о запуске."
+                    android:text="С включённым VPN проверим DNS и загрузку 64 КБ с GitHub."
                     android:textColor="@color/text_muted"
                     android:textSize="11.5sp" />
             </LinearLayout>

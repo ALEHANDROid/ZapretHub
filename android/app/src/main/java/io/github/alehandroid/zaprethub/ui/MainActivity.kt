@@ -26,6 +26,7 @@ import io.github.alehandroid.zaprethub.core.AppUpdateChecker
 import io.github.alehandroid.zaprethub.core.BypassConfig
 import io.github.alehandroid.zaprethub.core.BypassMode
 import io.github.alehandroid.zaprethub.core.DohProvider
+import io.github.alehandroid.zaprethub.core.MediaProbe
 import io.github.alehandroid.zaprethub.core.SmartDnsScope
 import io.github.alehandroid.zaprethub.core.SmartDohResolver
 import io.github.alehandroid.zaprethub.databinding.ActivityMainBinding
@@ -170,7 +171,12 @@ class MainActivity : AppCompatActivity() {
                 binding.txtSubline.text = snap.detail.ifBlank { "Обход активен" }
 
                 val engineLabel = snap.activeEngine.ifBlank { "Активен" }
-                setDot(binding.dotMedia, binding.txtMediaStatus, true, engineLabel)
+                setDot(binding.dotMedia, binding.txtMediaStatus, snap.httpsOk,
+                    when (snap.httpsOk) {
+                        true -> engineLabel
+                        false -> "Сбой HTTPS"
+                        null -> "Проверка"
+                    })
                 setDot(
                     binding.dotGames,
                     binding.txtGamesStatus,
@@ -338,7 +344,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun runMultiLayerNetworkProbe() {
         binding.btnProbeAll.isEnabled = false
-        binding.txtProbeResult.text = "Проверяю DNS-серверы…"
+        val session = ZapretVpnService.status.value.connectedAt
+        binding.txtProbeResult.text = if (session > 0) "Проверяю DNS и загрузку 64 КБ через VPN…" else "Проверяю DNS-серверы…"
         lifecycleScope.launch {
             try {
                 val resolver = SmartDohResolver(
@@ -347,6 +354,7 @@ class MainActivity : AppCompatActivity() {
                     smartDnsScope = { prefs.smartDnsScope },
                     defaultProvider = { prefs.defaultDoh }
                 )
+                val download = if (session > 0) async(Dispatchers.IO) { MediaProbe.run(resolver) } else null
                 val checks = listOf("Xbox-DNS" to DohProvider.XBOX_DNS, "Comss" to DohProvider.COMSS_DNS,
                     "Cloudflare" to DohProvider.CLOUDFLARE).map { (label, provider) ->
                     async(Dispatchers.IO) {
@@ -357,8 +365,25 @@ class MainActivity : AppCompatActivity() {
                 val summary = checks.joinToString("   •   ") { (name, ok) ->
                     "$name " + if (ok) "✓" else "—"
                 }
-                binding.txtProbeResult.text = if (checks.any { it.second }) summary
-                    else "DNS-серверы не ответили. Проверьте подключение и повторите проверку."
+                val result = download?.await()
+                val report = io.github.alehandroid.zaprethub.vpn.StartupReport(this@MainActivity)
+                val network = getSystemService(android.net.ConnectivityManager::class.java)
+                val caps = network?.getNetworkCapabilities(network.activeNetwork)
+                val link = when {
+                    caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                    caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Mobile"
+                    else -> "Network"
+                }
+                report.record("$link / DNS $summary")
+                binding.txtProbeResult.text = when {
+                    session != ZapretVpnService.status.value.connectedAt ->
+                        "Подключение изменилось. Повторите проверку."
+                    result != null -> {
+                        report.record("Media 64 KiB / ${result.name}")
+                        "$summary\nGitHub • ${result.label}"
+                    }
+                    else -> "$summary\nВключите VPN для проверки загрузки 64 КБ."
+                }
             } finally {
                 binding.btnProbeAll.isEnabled = true
             }

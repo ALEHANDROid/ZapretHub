@@ -1,9 +1,6 @@
 package io.github.alehandroid.zaprethub.core
 
 import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.InputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
@@ -201,8 +198,7 @@ class SmartDohResolver(
         return try {
             rawSocket.soTimeout = READ_TIMEOUT_MS
             if (socksPort > 0) {
-                rawSocket.connect(InetSocketAddress("127.0.0.1", socksPort), CONNECT_TIMEOUT_MS)
-                if (!performSocks5Connect(rawSocket, connectTarget, 443)) return null
+                if (!rawSocket.connectViaLocalSocks(socksPort, connectTarget, 443, CONNECT_TIMEOUT_MS)) return null
             } else {
                 if (!protectSocket(rawSocket)) return null
                 rawSocket.connect(InetSocketAddress(connectTarget, 443), CONNECT_TIMEOUT_MS)
@@ -232,150 +228,13 @@ class SmartDohResolver(
             out.write(dnsPayload)
             out.flush()
 
-            readHttpDnsBody(sslSocket.inputStream)
+            HttpPayload.read(sslSocket.inputStream, MAX_DNS_BODY_BYTES)
         } catch (_: Exception) {
             null
         } finally {
             try { sslSocket?.close() } catch (_: Exception) {}
             try { rawSocket.close() } catch (_: Exception) {}
         }
-    }
-
-    private fun performSocks5Connect(socket: Socket, host: String, port: Int): Boolean {
-        return try {
-            val out = socket.outputStream
-            val input = DataInputStream(socket.inputStream)
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-            if (input.readUnsignedByte() != 0x05 || input.readUnsignedByte() != 0x00) return false
-
-            val req = ByteArrayOutputStream()
-            req.write(0x05); req.write(0x01); req.write(0x00)
-            val ipv4 = host.split('.')
-            if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
-                req.write(0x01)
-                ipv4.forEach { req.write(it.toInt()) }
-            } else {
-                val hb = host.toByteArray(Charsets.US_ASCII)
-                req.write(0x03); req.write(hb.size); req.write(hb)
-            }
-            req.write((port ushr 8) and 0xFF)
-            req.write(port and 0xFF)
-            out.write(req.toByteArray())
-            out.flush()
-
-            val ver = input.readUnsignedByte()
-            val rep = input.readUnsignedByte()
-            input.readUnsignedByte() // RSV
-            val atyp = input.readUnsignedByte()
-            when (atyp) {
-                0x01 -> input.skipBytes(4)
-                0x03 -> input.skipBytes(input.readUnsignedByte())
-                0x04 -> input.skipBytes(16)
-            }
-            input.skipBytes(2)
-            ver == 0x05 && rep == 0x00
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun readHttpDnsBody(input: InputStream): ByteArray? {
-        val headerBytes = readUntilHeaderEnd(input, MAX_HEADER_BYTES) ?: return null
-        val lines = String(headerBytes, Charsets.US_ASCII).split("\r\n")
-        if (lines.isEmpty()) return null
-        val statusParts = lines[0].split(' ')
-        if (statusParts.size < 2 || statusParts[1] != "200") return null
-
-        var contentLength = -1
-        var chunked = false
-        for (i in 1 until lines.size) {
-            val line = lines[i]
-            val colon = line.indexOf(':')
-            if (colon <= 0) continue
-            val name = line.substring(0, colon).trim().lowercase()
-            val value = line.substring(colon + 1).trim()
-            if (name == "content-length") contentLength = value.toIntOrNull() ?: -1
-            else if (name == "transfer-encoding" && value.contains("chunked", ignoreCase = true)) chunked = true
-        }
-
-        if (chunked) return readChunkedBody(input, MAX_DNS_BODY_BYTES)
-        if (contentLength in 12..MAX_DNS_BODY_BYTES) {
-            val buf = ByteArray(contentLength)
-            var read = 0
-            while (read < contentLength) {
-                val n = input.read(buf, read, contentLength - read)
-                if (n <= 0) break
-                read += n
-            }
-            return if (read == contentLength) buf else null
-        }
-
-        val baos = ByteArrayOutputStream()
-        val tmp = ByteArray(2048)
-        while (baos.size() < MAX_DNS_BODY_BYTES) {
-            val n = input.read(tmp, 0, minOf(tmp.size, MAX_DNS_BODY_BYTES - baos.size()))
-            if (n <= 0) break
-            baos.write(tmp, 0, n)
-        }
-        val body = baos.toByteArray()
-        return if (body.size >= 12) body else null
-    }
-
-    private fun readUntilHeaderEnd(input: InputStream, maxBytes: Int): ByteArray? {
-        val baos = ByteArrayOutputStream(512)
-        var state = 0
-        while (baos.size() < maxBytes) {
-            val b = input.read()
-            if (b < 0) return null
-            baos.write(b)
-            state = when {
-                state == 0 && b == '\r'.code -> 1
-                state == 1 && b == '\n'.code -> 2
-                state == 2 && b == '\r'.code -> 3
-                state == 3 && b == '\n'.code -> return baos.toByteArray()
-                b == '\r'.code -> 1
-                else -> 0
-            }
-        }
-        return null
-    }
-
-    private fun readChunkedBody(input: InputStream, maxBytes: Int): ByteArray? {
-        val out = ByteArrayOutputStream()
-        while (out.size() < maxBytes) {
-            val sizeLine = readAsciiLine(input, 64)?.trim() ?: return null
-            val semi = sizeLine.indexOf(';')
-            val hex = if (semi >= 0) sizeLine.substring(0, semi).trim() else sizeLine
-            val chunkSize = hex.toIntOrNull(16) ?: return null
-            if (chunkSize == 0) break
-            if (out.size() + chunkSize > maxBytes) return null
-
-            var remaining = chunkSize
-            val buf = ByteArray(minOf(chunkSize, 4096))
-            while (remaining > 0) {
-                val n = input.read(buf, 0, minOf(buf.size, remaining))
-                if (n <= 0) return null
-                out.write(buf, 0, n)
-                remaining -= n
-            }
-            if (input.read() < 0 || input.read() < 0) return null
-        }
-        return out.toByteArray()
-    }
-
-    private fun readAsciiLine(input: InputStream, maxLen: Int): String? {
-        val sb = StringBuilder()
-        while (sb.length < maxLen) {
-            val b = input.read()
-            if (b < 0) return null
-            if (b == '\n'.code) {
-                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
-                return sb.toString()
-            }
-            sb.append(b.toChar())
-        }
-        return null
     }
 
     private data class DnsQuestion(val name: String, val qtype: Int, val qclass: Int)
@@ -499,7 +358,6 @@ class SmartDohResolver(
 
     companion object {
         private const val MAX_CACHE_ENTRIES = 1000
-        private const val MAX_HEADER_BYTES = 8192
         private const val MAX_DNS_BODY_BYTES = 8192
         private const val CONNECT_TIMEOUT_MS = 2000
         private const val READ_TIMEOUT_MS = 2500
