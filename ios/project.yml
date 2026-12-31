@@ -1,0 +1,22 @@
+name: ZapretHubMobile
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ZapretHub:
+    type: application
+    platform: iOS
+    sources: [ZapretHub]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.alehandroid.zaprethub.mobilepreview
+        MARKETING_VERSION: 2.0.0
+        CURRENT_PROJECT_VERSION: 2
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ZapretHub Dev
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+    scheme:
+      gatherCoverageData: false

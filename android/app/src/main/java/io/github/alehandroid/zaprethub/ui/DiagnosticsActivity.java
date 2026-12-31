@@ -26,7 +26,9 @@ public final class DiagnosticsActivity extends Activity {
     private final ArrayList<String> events=new ArrayList<>();
     private final ArrayList<Integer> means=new ArrayList<>();
     private final Result[] results=new Result[5];
-    private boolean light,busy,history;
+    private boolean light,busy,history,pro;
+    private static final int EXPORT=501;
+    private String pendingCsv;
     private int bg,card,chip,ink,muted,accent,warn;
     private String summary="Нет замеров";
 
@@ -34,6 +36,8 @@ public final class DiagnosticsActivity extends Activity {
         super.onCreate(state);
         if(state!=null){
             light=state.getBoolean("light");
+            pro=state.getBoolean("pro");
+            pendingCsv=state.getString("pendingCsv");
             history=state.getBoolean("history");
             events.addAll(state.getStringArrayList("events"));
             means.addAll(state.getIntegerArrayList("means"));
@@ -47,6 +51,8 @@ public final class DiagnosticsActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
         out.putBoolean("light",light);
+        out.putBoolean("pro",pro);
+        out.putString("pendingCsv",pendingCsv);
         out.putBoolean("history",history);
         out.putStringArrayList("events",new ArrayList<>(events));
         out.putIntegerArrayList("means",new ArrayList<>(means));
@@ -134,7 +140,7 @@ public final class DiagnosticsActivity extends Activity {
         LinearLayout root=group(null,false,false);
         root.setPadding(dp(18),dp(16),dp(18),dp(26));
         scroll.addView(root);
-        label(root,"ZAPRETHUB   /   2.0 PREVIEW 01",12,accent,false);
+        label(root,"ZAPRETHUB   /   2.0 PREVIEW 02",12,accent,false);
         label(root,history?"Журнал сеанса":"Доступность сервисов",24,ink,false);
         label(root,connection(),14,muted,false);
         LinearLayout nav=group(root,true,false);
@@ -164,7 +170,59 @@ public final class DiagnosticsActivity extends Activity {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("ZapretHub",report));
             Toast.makeText(this,"Отчёт скопирован",Toast.LENGTH_SHORT).show();
         });
+        if(getPackageName().endsWith(".mobilepreview")){
+            LinearLayout offer=group(root,false,true);
+            if(!pro){
+                label(offer,"ПРИМЕР РЕКЛАМЫ",12,accent,false);
+                label(offer,"Здесь может быть партнёр проекта",17,ink,false);
+                label(offer,"Демонстрация без трекеров и внешних ссылок.",13,muted,false);
+            }else{
+                label(offer,"PRO   /   ЭКСПОРТ",12,accent,false);
+                label(offer,"Среднее время по последним 20 проверкам. Без адресов и идентификаторов.",14,ink,false);
+                if(!means.isEmpty()&&!busy) action(group(offer,true,false),"Сохранить CSV",true,this::export);
+                else label(offer,"Для экспорта завершите проверку.",13,muted,false);
+            }
+            action(group(offer,true,false),pro?"Вернуться к Free":"Попробовать Pro бесплатно",false,()->{pro=!pro;render();});
+            label(offer,"Демо без покупок и подписок.",13,muted,false);
+        }
         setContentView(scroll);
+    }
+
+    private void export(){
+        StringBuilder csv=new StringBuilder("sample,mean_ms\r\n");
+        for(int i=0;i<means.size();i++){
+            csv.append(i+1).append(',');
+            if(means.get(i)>=0) csv.append(means.get(i));
+            csv.append("\r\n");
+        }
+        pendingCsv=csv.toString();
+        Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("text/csv").putExtra(Intent.EXTRA_TITLE,"ZapretHub.csv");
+        try {startActivityForResult(save,EXPORT);}
+        catch(ActivityNotFoundException e){
+            pendingCsv=null;
+            Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=EXPORT)return;
+        String snapshot=pendingCsv;
+        pendingCsv=null;
+        if(result!=RESULT_OK||snapshot==null||data==null||data.getData()==null)return;
+        Context app=getApplicationContext();
+        android.net.Uri uri=data.getData();
+        new Thread(()->{
+            boolean saved=false;
+            try(java.io.OutputStream out=app.getContentResolver().openOutputStream(uri,"wt")){
+                if(out==null) throw new java.io.IOException();
+                out.write(snapshot.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                saved=true;
+            }catch(java.io.IOException|RuntimeException e){saved=false;}
+            String msg=saved?"CSV сохранён":"Ошибка сохранения CSV";
+            runOnUiThread(()->Toast.makeText(app,msg,Toast.LENGTH_SHORT).show());
+        },"csv-export").start();
     }
 
     private final class Plot extends View {
