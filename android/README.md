@@ -1,4 +1,6 @@
-# ZapretHub Android v1.2.1
+# ZapretHub Android v1.7.1
+
+[Официальные сборки Windows и Android](https://github.com/ALEHANDROid/ZapretHub/releases/latest) публикуются вместе. Для телефона скачайте `ZapretHub-Android.apk`.
 
 ## Проверка подключения
 

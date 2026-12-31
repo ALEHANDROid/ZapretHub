@@ -33,21 +33,32 @@ object AppUpdateChecker {
             for (i in 0 until arr.length()) {
                 val obj: JSONObject = arr.getJSONObject(i)
                 val tag = obj.optString("tag_name", "")
-                if (tag.startsWith("android-v", ignoreCase = true)) {
-                    val ver = tag.removePrefix("android-v").removePrefix("ANDROID-V")
+                if (obj.optBoolean("draft") || obj.optBoolean("prerelease")) continue
+                val ver = releaseVersion(obj) ?: continue
+                if (isNewer(currentVersion, ver)) {
                     return AndroidReleaseCheck(
                         latestTag = tag,
                         htmlUrl = obj.optString("html_url", ""),
-                        hasUpdate = isNewer(currentVersion, ver)
+                        hasUpdate = true
                     )
                 }
             }
-            AndroidReleaseCheck(latestTag = "android-v$currentVersion", hasUpdate = false)
+            AndroidReleaseCheck(latestTag = "v$currentVersion", hasUpdate = false)
         } catch (e: Exception) {
             AndroidReleaseCheck(error = e.message ?: "Ошибка проверки")
         } finally {
             conn?.disconnect()
         }
+    }
+
+    internal fun releaseVersion(release: JSONObject): String? {
+        val tag = release.optString("tag_name").lowercase()
+        val match = Regex("""(?:android-)?v(\d+\.\d+\.\d+)""").matchEntire(tag) ?: return null
+        val assets = release.optJSONArray("assets") ?: return null
+        if ((0 until assets.length()).none {
+                assets.optJSONObject(it)?.optString("name") == "ZapretHub-Android.apk"
+            }) return null
+        return match.groupValues[1]
     }
 
     private fun isNewer(localVer: String, remoteVer: String): Boolean {

@@ -15,8 +15,6 @@ jobs:
   ###############################################################################
   build-windows:
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.set-version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,9 +30,10 @@ jobs:
         id: set-version
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
-          echo "version=$ver" >> $GITHUB_ENV
-          echo "version=$ver" >> $GITHUB_OUTPUT
+          $ver = ([xml](Get-Content src/ZapretHub/ZapretHub.csproj -Raw)).Project.PropertyGroup.Version
+          if ($env:GITHUB_REF -ne "refs/tags/v$ver") { throw "Select the release tag v$ver" }
+          if (!(Select-String -Quiet -SimpleMatch "versionName = `"$ver`"" android/app/build.gradle.kts)) { throw "Android version mismatch" }
+          Write-Host "Joint release v$ver"
 
       - name: Publish single-file win-x64
         run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
@@ -191,7 +190,7 @@ jobs:
 
       - name: Build Release APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.NDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
@@ -214,6 +213,7 @@ jobs:
               exit 1
             fi
 
+            "$tools/apksigner" verify "$src"
             cp "$src" "android_out/$out"
             (cd android_out && sha256sum "$out" > "$out.sha256")
           done
@@ -256,12 +256,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         with:
+          fail_on_unmatched_files: true
           tag_name: ${{ github.ref_name }}
           name: ZapretHub ${{ github.ref_name }}
           body: |
             ## 🚀 ZapretHub ${{ github.ref_name }}
 
-            Единый релиз для Windows и Android — обход DPI/ТСПУ, DNS-перехвата и региональных блокировок игр в 1 клик.
+            Обе платформы используют общий номер версии. Для обновления Windows доступен ZIP. На Android выберите один из двух подписанных APK.
 
             ### 🪟 Windows (.NET, WPF, single-file)
             - `ZapretHub.exe` — самодостаточный бинарник для win-x64
@@ -270,7 +271,7 @@ jobs:
 
             ### 📱 Android (Kotlin, VpnService, без root)
             - `ZapretHub-Android.apk` — универсальный APK
-            - `ZapretHub-Android-arm64-v8a.apk` — компактный APK только для arm64-v8a (~33 МБ)
+            - `ZapretHub-Android-arm64-v8a.apk` — APK для arm64-v8a
             - `*.sha256` — контрольные суммы для каждого APK
 
             ### 📦 Установка

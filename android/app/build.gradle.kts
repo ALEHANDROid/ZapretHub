@@ -12,8 +12,8 @@ android {
         minSdk = 29
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
-        versionCode = 121
-        versionName = "1.2.1"
+        versionCode = 171
+        versionName = "1.7.1"
     }
 
     splits {
