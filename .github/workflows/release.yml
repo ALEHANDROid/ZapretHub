@@ -45,6 +45,13 @@ jobs:
           $hash = (Get-FileHash -Path "publish_out/ZapretHub.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  ZapretHub.exe" | Set-Content -Path "publish_out/ZapretHub.exe.sha256" -NoNewline -Encoding ASCII
 
+      - name: Package clean portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -LiteralPath publish_out/ZapretHub.exe -DestinationPath publish_out/ZapretHub-Portable.zip
+          $digest = (Get-FileHash publish_out/ZapretHub-Portable.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  ZapretHub-Portable.zip" | Set-Content publish_out/ZapretHub-Portable.zip.sha256 -Encoding ascii
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
@@ -52,6 +59,7 @@ jobs:
           path: |
             publish_out/ZapretHub.exe
             publish_out/ZapretHub.exe.sha256
+            publish_out/ZapretHub-Portable.zip*
           retention-days: 14
 
   ###############################################################################
@@ -173,9 +181,9 @@ jobs:
       - name: Decode release keystore (optional)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" ]]; then exit 0; fi
           umask 077
           echo "${KEYSTORE_B64}" | base64 -d > /tmp/zaprethub-release.jks
           echo "ANDROID_KEYSTORE_PATH=/tmp/zaprethub-release.jks" >> "$GITHUB_ENV"
@@ -202,7 +210,8 @@ jobs:
             if [[ "${HAS_RELEASE_KEYSTORE}" == "true" ]]; then
               echo "Signing with release keystore..."
             else
-              echo "WARNING: No release keystore — APK signed with debug key."
+              echo "::error::Release signing is not configured. Install the debug artifact from Android CI for testing."
+              exit 1
             fi
 
             cp "$src" "android_out/$out"
@@ -256,6 +265,7 @@ jobs:
 
             ### 🪟 Windows (.NET, WPF, single-file)
             - `ZapretHub.exe` — самодостаточный бинарник для win-x64
+            - `ZapretHub-Portable.zip` — тот же EXE в архиве без пользовательских данных
             - `ZapretHub.exe.sha256` — контрольная сумма SHA-256
 
             ### 📱 Android (Kotlin, VpnService, без root)
@@ -273,11 +283,11 @@ jobs:
           files: |
             release_artifacts/zaprethub-windows/ZapretHub.exe
             release_artifacts/zaprethub-windows/ZapretHub.exe.sha256
+            release_artifacts/zaprethub-windows/ZapretHub-Portable.zip*
             release_artifacts/zaprethub-android/ZapretHub-Android.apk
             release_artifacts/zaprethub-android/ZapretHub-Android.apk.sha256
             release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk
             release_artifacts/zaprethub-android/ZapretHub-Android-arm64-v8a.apk.sha256
             release_artifacts/zaprethub-android/build.txt
-          replace: true
           draft: false
           prerelease: false

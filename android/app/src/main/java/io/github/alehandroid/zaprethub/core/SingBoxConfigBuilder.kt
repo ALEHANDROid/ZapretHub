@@ -1,6 +1,6 @@
 package io.github.alehandroid.zaprethub.core
 
-import android.util.Base64
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -603,6 +603,6 @@ object SingBoxConfigBuilder {
         val cleaned = input.trim().replace('-', '+').replace('_', '/')
         val pad = (4 - (cleaned.length % 4)) % 4
         val padded = cleaned + "=".repeat(pad)
-        return String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+        return String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
     }
 }

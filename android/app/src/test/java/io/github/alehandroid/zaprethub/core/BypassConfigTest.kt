@@ -33,7 +33,7 @@ class BypassConfigTest {
     }
 
     @Test
-    fun `internal resolver hosts are not treated as SmartDNS even if .ru`() {
+    fun `internal resolver hosts are not treated as SmartDNS even with ru suffix`() {
         assertTrue(BypassConfig.isRussianDomain("xbox-dns.ru"))
         assertFalse(BypassConfig.isSmartDnsDomain("xbox-dns.ru", SmartDnsScope.ALL_NON_RU))
         assertFalse(BypassConfig.isSmartDnsDomain("dns.comss.one", SmartDnsScope.ALL_NON_RU))
@@ -51,11 +51,11 @@ class BypassConfigTest {
     }
 
     @Test
-    fun `games-only scope matches only curated domains`() {
+    fun `catalog scope matches games and listed services`() {
         assertTrue(BypassConfig.isSmartDnsDomain("steampowered.com", SmartDnsScope.GAMES_ONLY))
         assertTrue(BypassConfig.isSmartDnsDomain("store.steampowered.com", SmartDnsScope.GAMES_ONLY))
         assertTrue(BypassConfig.isSmartDnsDomain("brawlstarsgame.com", SmartDnsScope.GAMES_ONLY))
-        assertFalse(BypassConfig.isSmartDnsDomain("netflix.com", SmartDnsScope.GAMES_ONLY))
+        assertTrue(BypassConfig.isSmartDnsDomain("netflix.com", SmartDnsScope.GAMES_ONLY))
         assertFalse(BypassConfig.isSmartDnsDomain("some-random-site.com", SmartDnsScope.GAMES_ONLY))
         assertFalse(BypassConfig.isSmartDnsDomain("example.ru", SmartDnsScope.GAMES_ONLY))
     }
@@ -94,9 +94,9 @@ class BypassConfigTest {
 
     @Test
     fun `dpi presets have non-empty args`() {
-        assertFalse(BypassConfig.DpiPreset.AUTO_BALANCED.args.isEmpty())
-        assertFalse(BypassConfig.DpiPreset.DISORDER_TLSREC.args.isEmpty())
-        assertFalse(BypassConfig.DpiPreset.OOB_SPLIT.args.isEmpty())
+        assertFalse(DpiPreset.AUTO_BALANCED.args.isEmpty())
+        assertFalse(DpiPreset.DISORDER_TLSREC.args.isEmpty())
+        assertFalse(DpiPreset.OOB_SPLIT.args.isEmpty())
     }
 
     @Test

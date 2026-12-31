@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             startVpnService()
         } else {
+            io.github.alehandroid.zaprethub.vpn.StartupReport(this).record("permission denied")
             binding.txtFooter.text = "Разрешение VPN отклонено."
         }
     }
@@ -89,6 +90,11 @@ class MainActivity : AppCompatActivity() {
                 "Обход региона через SmartDNS выключен"
             }
         }
+        binding.btnShareReport.setOnClickListener {
+            val report = io.github.alehandroid.zaprethub.vpn.StartupReport(this).export()
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
+            startActivity(Intent.createChooser(send, "Отчёт VPN"))
+        }
         binding.btnProbeAll.setOnClickListener { runMultiLayerNetworkProbe() }
         binding.btnPrivateDns.setOnClickListener { copyPrivateDnsAndOpenSettings() }
         binding.btnOpenRelease.setOnClickListener {
@@ -118,6 +124,28 @@ class MainActivity : AppCompatActivity() {
     private fun observeVpnStatus() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    var previous = 0L
+                    var time = 0L
+                    var session = 0L
+                    while (true) {
+                        val snap = ZapretVpnService.status.value
+                        binding.txtMetrics.visibility = if (snap.connectedAt > 0) View.VISIBLE else View.GONE
+                        if (snap.connectedAt > 0) {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            val bytes = ZapretVpnService.transferredBytes()
+                            val rate = if (session == snap.connectedAt && now > time)
+                                (bytes - previous).coerceAtLeast(0) * 1000 / (now - time) / 1024 else 0
+                            val elapsed = android.text.format.DateUtils.formatElapsedTime((now - snap.connectedAt) / 1000)
+                            binding.txtMetrics.text = "$elapsed   •   $rate КБ/с\n" +
+                                snap.health.ifEmpty { "Проверка DNS и HTTPS…" }
+                            session = snap.connectedAt
+                            previous = bytes
+                            time = now
+                        }
+                        kotlinx.coroutines.delay(1000)
+                    }
+                }
                 ZapretVpnService.status.collect { snap ->
                     renderStatus(snap)
                 }
@@ -152,7 +180,11 @@ class MainActivity : AppCompatActivity() {
                         "Выкл."
                     }
                 )
-                setDot(binding.dotDns, binding.txtDnsStatus, true, "DoH")
+                setDot(binding.dotDns, binding.txtDnsStatus, snap.dnsOk, when (snap.dnsOk) {
+                    true -> "DoH"
+                    false -> "Сбой"
+                    null -> "Проверка"
+                })
                 binding.txtFooter.text = "Подключено • ${snap.detail}"
             }
             VpnRunState.STARTING, VpnRunState.STOPPING -> {
@@ -246,7 +278,15 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, ZapretVpnService::class.java).apply {
             action = ZapretVpnService.ACTION_START
         }
-        ContextCompat.startForegroundService(this, intent)
+        val report = io.github.alehandroid.zaprethub.vpn.StartupReport(this)
+        report.record("start requested")
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: RuntimeException) {
+            report.record("service rejected", e)
+            binding.txtHeadline.text = "Не удалось запустить VPN"
+            binding.txtSubline.text = "Android отклонил запуск. Поделитесь отчётом для диагностики."
+        }
     }
 
     private fun refreshInstalledGames() {

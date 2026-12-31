@@ -10,8 +10,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import android.os.SystemClock
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -45,7 +46,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
 
 enum class VpnRunState {
     IDLE,
@@ -62,12 +63,22 @@ data class VpnStatusSnapshot(
     val smartDnsActive: Boolean = false,
     val activeEngine: String = "",
     val activeSocksPort: Int = 0,
+    val connectedAt: Long = 0,
+    val health: String = "",
+    val dnsOk: Boolean? = null,
     val whitelistWarning: Boolean = false
 )
 
 class ZapretVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val busy = AtomicBoolean(false)
+    private val commands = Executors.newSingleThreadExecutor()
+    @Synchronized private fun enqueue(command: () -> Unit) {
+        if (!destroyed) commands.execute(command)
+    }
+    private val report by lazy { StartupReport(this) }
+    private var healthJob: Job? = null
+    private var handoffJob: Job? = null
+    @Volatile private var destroyed = false
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var ciadpiProcess: Process? = null
@@ -75,7 +86,7 @@ class ZapretVpnService : VpnService() {
     private var singBoxProcess: Process? = null
     private var socksMux: LocalSocksDnsMux? = null
     private var dohResolver: SmartDohResolver? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var prefs: AppPreferences
 
     override fun onCreate() {
@@ -85,40 +96,47 @@ class ZapretVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                serviceScope.launch { stopVpnInternal() }
-                return START_NOT_STICKY
-            }
-            ACTION_RESTART -> {
-                serviceScope.launch {
-                    stopVpnInternal(keepService = true)
-                    startVpnInternal()
-                }
-                return START_STICKY
-            }
-            else -> {
-                startForegroundCompat(buildNotification("Запуск обхода..."))
-                serviceScope.launch { startVpnInternal() }
-                return START_STICKY
-            }
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            enqueue { stopVpnInternal() }
+            return START_NOT_STICKY
         }
+        try {
+            startForegroundCompat(buildNotification("Запуск VPN…"))
+        } catch (e: RuntimeException) {
+            report.record("foreground", e)
+            updateStatus(VpnRunState.ERROR, "Android отклонил запуск службы VPN", prefs.bypassMode, false, "")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        commands.execute {
+            if (destroyed) return@execute
+            if (tunInterface != null) {
+                if (action != ACTION_RESTART) return@execute
+                stopVpnInternal(keepService = true)
+            }
+            startVpnInternal()
+        }
+        return START_STICKY
     }
 
     override fun onRevoke() {
-        serviceScope.launch { stopVpnInternal() }
-        super.onRevoke()
+        enqueue { stopVpnInternal() }
     }
 
-    override fun onDestroy() {
+    @Synchronized override fun onDestroy() {
+        destroyed = true
         serviceScope.cancel()
-        cleanupSync()
+        commands.execute { cleanupSync() }
+        commands.shutdown()
         super.onDestroy()
     }
 
-    private fun startVpnInternal() {
-        if (!busy.compareAndSet(false, true)) return
+    private fun startVpnInternal(allowRollback: Boolean = true) {
+        if (destroyed) return
         val mode = prefs.bypassMode
+        val tuning = prefs.tuning()
+        report.record("start ${mode.id}")
         val scope = prefs.smartDnsScope
         val scopeLabel = if (scope == SmartDnsScope.ALL_NON_RU) "все игры" else "список игр"
         val customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
@@ -184,9 +202,11 @@ class ZapretVpnService : VpnService() {
                     } else {
                         updateStatus(VpnRunState.STARTING, "Проверяю доступность SmartDNS...", mode, false, "")
                         val primary = prefs.defaultDoh
+                        report.record("DNS probe")
                         val smartOk = probeResolver.isReachable(primary) ||
                             (primary != DohProvider.XBOX_DNS && probeResolver.isReachable(DohProvider.XBOX_DNS)) ||
-                            (primary != DohProvider.COMSS_DNS && probeResolver.isReachable(DohProvider.COMSS_DNS))
+                            (primary != DohProvider.COMSS_DNS && probeResolver.isReachable(DohProvider.COMSS_DNS)) ||
+                            (primary != DohProvider.CLOUDFLARE && probeResolver.isReachable(DohProvider.CLOUDFLARE))
 
                         if (smartOk) {
                             val chosen = resolveAndStartCiadpi(mode)
@@ -222,7 +242,7 @@ class ZapretVpnService : VpnService() {
                                     detail = "Анти-БС: sing-box ($nodeCount узел/узла, TCP+UDP + DoH)"
                                 } else {
                                     throw IllegalStateException(
-                                        "Обнаружен жёсткий белый список оператора: SmartDNS и WARP недоступны. " +
+                                        "Не удалось подключиться к DNS и WARP. Проверьте сеть. " +
                                             "Добавьте доступный релей (RU VPS → EU, VLESS/Reality, Hysteria2, TUIC или подписку) в Настройках → «Анти-БС / Прокси»."
                                     )
                                 }
@@ -318,6 +338,8 @@ class ZapretVpnService : VpnService() {
             )
             dohResolver = liveResolver
 
+            if (destroyed) return
+            report.record("local SOCKS5")
             val mux = LocalSocksDnsMux(
                 listenPort = BypassConfig.LOCAL_SOCKS_MUX_PORT,
                 tcpUpstreamPort = tcpUpstreamPort,
@@ -331,6 +353,7 @@ class ZapretVpnService : VpnService() {
             )
             mux.start()
             socksMux = mux
+            mux.verifyLocalHandshake()
 
             // Build Android VPN TUN interface (capture IPv6 too when blockIpv6Leak enabled!)
             val builder = Builder()
@@ -356,6 +379,8 @@ class ZapretVpnService : VpnService() {
                 applyExclusions(builder, pm)
             }
 
+            if (destroyed) return
+            report.record("VPN permission / TUN")
             val tun = builder.establish()
                 ?: throw IllegalStateException("Система отклонила создание VPN-интерфейса (выдайте разрешение VPN).")
             tunInterface = tun
@@ -363,7 +388,13 @@ class ZapretVpnService : VpnService() {
             val yamlFile = File(cacheDir, "hev-tunnel.yml")
             yamlFile.writeText(buildHevYaml(includeIpv6 = prefs.blockIpv6Leak), Charsets.UTF_8)
 
-            val started = TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
+            report.record("native bridge")
+            val started = try {
+                TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
+            } catch (e: LinkageError) {
+                report.record("JNI", e)
+                throw IllegalStateException("Не удалось загрузить VPN-модуль для ${Build.SUPPORTED_ABIS.firstOrNull()}", e)
+            }
             if (!started) {
                 throw IllegalStateException("Не удалось запустить hev-socks5-tunnel.")
             }
@@ -373,21 +404,47 @@ class ZapretVpnService : VpnService() {
             updateStatus(VpnRunState.RUNNING, detail, mode, smartDnsOn, activeEngine, liveSocks)
             updateNotification(detail)
             requestTileRefresh()
+            report.record("TUN started")
+            val session = _status.value
+            healthJob = serviceScope.launch {
+                delay(500)
+                if (!TProxyService.TProxyIsRunning()) {
+                    enqueue {
+                        if (_status.value === session) {
+                            report.record("native bridge exited")
+                            cleanupSync()
+                            updateStatus(VpnRunState.ERROR, "Модуль VPN завершился после запуска", mode, false, "")
+                            stopSelf()
+                        }
+                    }
+                    return@launch
+                }
+                val result = ConnectionHealth.check(liveResolver)
+                if (_status.compareAndSet(session, session.copy(health = result.summary, dnsOk = result.dns))) {
+                    report.record(result.summary)
+                    if (result.verified) prefs.rememberWorking(mode, tuning)
+                }
+            }
         } catch (e: Exception) {
+            report.record("startup failed", e)
             val msg = e.message ?: "Не удалось запустить VPN"
             val isWhitelist = msg.contains("белый список", ignoreCase = true) ||
                 msg.contains("блокирует SmartDNS", ignoreCase = true)
             cleanupSync()
+            if (allowRollback && prefs.restoreWorking(mode, tuning)) {
+                report.record("restoring verified preset and DNS")
+                startVpnInternal(allowRollback = false)
+                return
+            }
             updateStatus(VpnRunState.ERROR, msg, mode, false, "", 0, whitelistWarning = isWhitelist)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             requestTileRefresh()
-        } finally {
-            busy.set(false)
         }
     }
 
     private fun resolveAndStartCiadpi(mode: BypassMode): DpiPreset {
+        report.record("local engine")
         val ciadpiBin = File(applicationInfo.nativeLibraryDir, "libciadpi.so")
         if (!ciadpiBin.exists()) {
             throw IllegalStateException("Не найден встроенный модуль libciadpi.so для этого процессора.")
@@ -420,9 +477,8 @@ class ZapretVpnService : VpnService() {
             .start()
         ciadpiProcess = proc
         drainProcessOutput(proc, tail)
-        Thread.sleep(250)
-        if (!proc.isAlive) {
-            throw IllegalStateException("ciadpi завершился сразу: ${tailText(tail)}")
+        if (!waitForLocalPort(BypassConfig.LOCAL_CIADPI_PORT, proc, 4000)) {
+            throw IllegalStateException("ciadpi не открыл локальный порт: ${tailText(tail)}")
         }
         return effective
     }
@@ -587,21 +643,28 @@ class ZapretVpnService : VpnService() {
         unregisterNetworkHandoffCallback()
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private var last = cm.activeNetwork
             override fun onAvailable(network: Network) {
-                dohResolver?.clearCache()
-            }
-
-            override fun onLost(network: Network) {
-                dohResolver?.clearCache()
+                if (networkCallback !== this || network == last) return
+                last = network
+                val owner = this
+                handoffJob?.cancel()
+                handoffJob = serviceScope.launch {
+                    delay(1500)
+                    if (destroyed || cm.activeNetwork != network) return@launch
+                    enqueue {
+                        if (networkCallback === owner && !destroyed && tunInterface != null) {
+                            report.record("network changed")
+                            stopVpnInternal(keepService = true)
+                            startVpnInternal()
+                        }
+                    }
+                }
             }
         }
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
         try {
-            cm.registerNetworkCallback(req, cb)
             networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
         } catch (_: Exception) {}
     }
 
@@ -673,44 +736,15 @@ class ZapretVpnService : VpnService() {
         }
     }
 
-    private fun buildHevYaml(includeIpv6: Boolean): String = buildString {
-        append("tunnel:\n")
-        append("  name: tun0\n")
-        append("  mtu: ").append(BypassConfig.TUN_MTU).append("\n")
-        append("  multi-queue: false\n")
-        append("  ipv4: ").append(BypassConfig.TUN_IPV4).append("\n")
-        if (includeIpv6) {
-            append("  ipv6: '").append(BypassConfig.TUN_IPV6).append("'\n")
-        }
-        append("  icmp: 'off'\n\n")
-        append("socks5:\n")
-        append("  port: ").append(BypassConfig.LOCAL_SOCKS_MUX_PORT).append("\n")
-        append("  address: 127.0.0.1\n")
-        append("  udp: 'udp'\n\n")
-        append("misc:\n")
-        append("  task-stack-size: 86016\n")
-        append("  tcp-buffer-size: 65536\n")
-        append("  udp-recv-buffer-size: 524288\n")
-        append("  connect-timeout: 10000\n")
-        append("  tcp-read-write-timeout: 300000\n")
-        append("  udp-read-write-timeout: 60000\n")
-        append("  log-level: warn\n")
-    }
-
     private fun stopVpnInternal(keepService: Boolean = false) {
-        if (!busy.compareAndSet(false, true)) return
-        try {
-            updateStatus(VpnRunState.STOPPING, "Остановка...", prefs.bypassMode, false, "")
-            cleanupSync()
-            updateStatus(VpnRunState.IDLE, "Защита выключена", prefs.bypassMode, false, "")
-            if (!keepService) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-            requestTileRefresh()
-        } finally {
-            busy.set(false)
+        updateStatus(VpnRunState.STOPPING, "Остановка...", prefs.bypassMode, false, "")
+        cleanupSync()
+        updateStatus(VpnRunState.IDLE, "Защита выключена", prefs.bypassMode, false, "")
+        if (!keepService) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
+        requestTileRefresh()
     }
 
     private fun stopProcess(proc: Process?) {
@@ -724,6 +758,8 @@ class ZapretVpnService : VpnService() {
     }
 
     private fun cleanupSync() {
+        healthJob?.cancel()
+        handoffJob?.cancel()
         unregisterNetworkHandoffCallback()
         try {
             if (TProxyService.TProxyIsRunning()) {
@@ -818,6 +854,12 @@ class ZapretVpnService : VpnService() {
         private const val CHANNEL_ID = "zaprethub_vpn"
         private const val NOTIFICATION_ID = 1001
 
+        fun transferredBytes(): Long {
+            if (_status.value.state != VpnRunState.RUNNING) return 0
+            val stats = try { TProxyService.TProxyGetStats() } catch (_: LinkageError) { null } ?: return 0
+            return if (stats.size >= 4) stats[1] + stats[3] else 0
+        }
+
         private val _status = MutableStateFlow(VpnStatusSnapshot())
         val status: StateFlow<VpnStatusSnapshot> = _status.asStateFlow()
 
@@ -831,7 +873,9 @@ class ZapretVpnService : VpnService() {
             whitelistWarning: Boolean = false
         ) {
             _status.value = VpnStatusSnapshot(
-                state, detail, mode, smartDnsActive, activeEngine, activeSocksPort, whitelistWarning
+                state, detail, mode, smartDnsActive, activeEngine, activeSocksPort,
+                connectedAt = if (state == VpnRunState.RUNNING) SystemClock.elapsedRealtime() else 0,
+                whitelistWarning = whitelistWarning
             )
         }
     }

@@ -33,9 +33,9 @@ class SmartDohResolverTest {
         val len2 = query[pos].toInt() and 0xFF
         assertEquals(3, len2)
         pos += 1 + len2
-        assertEquals(0x00, query[pos])
-        assertEquals(0x00, query[pos + 2].toInt() and 0xFF)
-        assertEquals(0x01, query[pos + 3].toInt() and 0xFF)
+        assertEquals(0, query[pos].toInt())
+        assertEquals(0x00, query[pos + 1].toInt() and 0xFF)
+        assertEquals(0x01, query[pos + 2].toInt() and 0xFF)
     }
 
     @Test
@@ -52,7 +52,7 @@ class SmartDohResolverTest {
     fun `parse answers with mismatched transaction ID returns empty`() {
         val resolver = newResolver()
         val response = buildDnsResponseWithAnswer("1.2.3.4")
-        val answers = resolver.parseIpv4Answers(response, txId = 9999)
+        val answers = resolver.parseIpv4Answers(response, expectedTxId = 9999)
         assertTrue(answers.isEmpty())
     }
 
@@ -80,7 +80,7 @@ class SmartDohResolverTest {
         ba.write(0x12); ba.write(0x34)
         ba.write(0x80); ba.write(0x00)
         ba.write(0x00); ba.write(0x01)
-        ba.write(ips.size.toByte()); ba.write(0x00)
+        ba.write(0x00); ba.write(ips.size)
         ba.write(0x00); ba.write(0x00)
         ba.write(0x00); ba.write(0x00)
 

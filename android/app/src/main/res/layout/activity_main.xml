@@ -42,7 +42,7 @@
                 android:id="@+id/txtVersionBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Android v1.1.0"
+                android:text="Android v1.2.1"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -122,13 +122,23 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/txtMetrics"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginVertical="6dp"
+                android:gravity="center"
+                android:textColor="@color/vpn"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/txtSubline"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:layout_marginBottom="14dp"
                 android:gravity="center"
-                android:text="Обход DPI, SmartDNS для всех игр и каскад Анти-БС (WARP / sing-box)"
+                android:text="Выберите режим в настройках или включите автоподбор."
                 android:textColor="@color/text_muted"
                 android:textSize="12.5sp" />
 
@@ -395,6 +405,17 @@
                     android:textColor="@color/text_muted"
                     android:textSize="11.5sp" />
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnShareReport"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Поделиться отчётом"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                app:strokeColor="@color/border_dark"
+                app:cornerRadius="8dp" />
 
             <!-- Update Banner (hidden until found) -->
             <LinearLayout

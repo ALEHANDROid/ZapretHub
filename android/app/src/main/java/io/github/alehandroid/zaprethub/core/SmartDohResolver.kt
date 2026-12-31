@@ -433,7 +433,7 @@ class SmartDohResolver(
         return out.toByteArray()
     }
 
-    private fun parseIpv4Answers(buf: ByteArray, expectedTxId: Int): List<String> {
+    internal fun parseIpv4Answers(buf: ByteArray, expectedTxId: Int): List<String> {
         val res = mutableListOf<String>()
         if (buf.size < 12) return res
         val tx = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)

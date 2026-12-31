@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.json.JSONObject
@@ -13,7 +13,7 @@ import org.json.JSONObject
 class SingBoxConfigBuilderTest {
 
     @Test
-    fun `validateUri accepts valid vless:// Reality link`() {
+    fun `validateUri accepts valid vless Reality link`() {
         val uri = "vless://uuid@server.com:443?security=reality&pbk=pubkey123&sid=shortid&type=ws&path=/&host=cdn.ru#tag"
         assertNull(SingBoxConfigBuilder.validateUri(uri))
     }
@@ -22,7 +22,7 @@ class SingBoxConfigBuilderTest {
     fun `validateUri rejects empty URI`() {
         val err = SingBoxConfigBuilder.validateUri("")
         assertNotNull(err)
-        assertTrue(err.contains("ссылку"))
+        assertTrue(err.orEmpty().contains("ссылку"))
     }
 
     @Test
@@ -32,22 +32,22 @@ class SingBoxConfigBuilderTest {
     }
 
     @Test
-    fun `validateUri accepts trojan://`() {
+    fun `validateUri accepts trojan scheme`() {
         assertNull(SingBoxConfigBuilder.validateUri("trojan://password@server.com:443"))
     }
 
     @Test
-    fun `validateUri accepts ss://`() {
+    fun `validateUri accepts ss scheme`() {
         assertNull(SingBoxConfigBuilder.validateUri("ss://aes-256-gcm:password@server.com:8388"))
     }
 
     @Test
-    fun `validateUri accepts socks5://`() {
+    fun `validateUri accepts socks5 scheme`() {
         assertNull(SingBoxConfigBuilder.validateUri("socks5://user:pass@server.com:1080"))
     }
 
     @Test
-    fun `validateUri accepts http://`() {
+    fun `validateUri accepts http scheme`() {
         assertNull(SingBoxConfigBuilder.validateUri("http://user:pass@proxy.com:8080"))
     }
 

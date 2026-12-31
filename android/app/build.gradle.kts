@@ -10,9 +10,10 @@ android {
     defaultConfig {
         applicationId = "io.github.alehandroid.zaprethub"
         minSdk = 29
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
-        versionCode = 120
-        versionName = "1.2.0"
+        versionCode = 121
+        versionName = "1.2.1"
     }
 
     splits {
@@ -77,6 +78,10 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("org.json:json:20240303")
+    testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:2.0.21")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.10.0")
@@ -90,6 +95,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
 
-tasks.named("test") {
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
 }

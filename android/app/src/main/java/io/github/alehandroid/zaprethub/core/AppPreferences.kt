@@ -7,6 +7,25 @@ class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("zaprethub_prefs", Context.MODE_PRIVATE)
 
+    // Only tuning parameters may roll back. Never change routing policy or reuse old credentials.
+    data class Tuning(val preset: DpiPreset, val provider: DohProvider)
+    fun tuning() = Tuning(dpiPreset, defaultDoh)
+
+    fun rememberWorking(mode: BypassMode, value: Tuning) {
+        prefs.edit().putString("verified_${mode.id}", "${value.preset.id}|${value.provider.id}").apply()
+    }
+
+    fun restoreWorking(mode: BypassMode, attempted: Tuning): Boolean {
+        if (mode != bypassMode || attempted != tuning()) return false
+        val parts = prefs.getString("verified_${mode.id}", null)?.split('|') ?: return false
+        if (parts.size != 2) return false
+        val previous = Tuning(DpiPreset.fromId(parts[0]), DohProvider.fromId(parts[1]))
+        if (previous == attempted) return false
+        prefs.edit().putString(KEY_DPI_PRESET, previous.preset.id)
+            .putString(KEY_DEFAULT_DOH, previous.provider.id).apply()
+        return true
+    }
+
     var bypassMode: BypassMode
         get() = BypassMode.fromId(prefs.getString(KEY_BYPASS_MODE, BypassMode.AUTO_WHITELIST_CASCADE.id))
         set(value) = prefs.edit().putString(KEY_BYPASS_MODE, value.id).apply()

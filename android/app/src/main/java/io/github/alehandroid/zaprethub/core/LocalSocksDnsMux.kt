@@ -55,7 +55,7 @@ class LocalSocksDnsMux(
         if (!running.compareAndSet(false, true)) return
         val ss = ServerSocket()
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), listenPort), 128)
+        ss.bind(InetSocketAddress(loopback, listenPort), 128)
         serverSocket = ss
 
         executor.execute {
@@ -81,6 +81,21 @@ class LocalSocksDnsMux(
                     }
                 }
             }
+        }
+    }
+
+    fun verifyLocalHandshake() {
+        val port = checkNotNull(serverSocket).localPort
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 2000)
+                socket.soTimeout = 2000
+                socket.getOutputStream().write(byteArrayOf(5, 1, 0))
+                val reply = DataInputStream(socket.getInputStream())
+                if (reply.readUnsignedShort() != 0x0500) throw IOException("Invalid SOCKS5 reply")
+            }
+        } catch (e: IOException) {
+            throw IllegalStateException("Нет корректного ответа SOCKS5 на 127.0.0.1:$port", e)
         }
     }
 
@@ -197,7 +212,7 @@ class LocalSocksDnsMux(
             upstream.tcpNoDelay = true
             upstream.soTimeout = 15000
             if (tcpUpstreamPort > 0) {
-                upstream.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), tcpUpstreamPort), 6000)
+                upstream.connect(InetSocketAddress(loopback, tcpUpstreamPort), 6000)
                 val upIn = DataInputStream(upstream.getInputStream())
                 val upOut = upstream.getOutputStream()
 
@@ -264,7 +279,7 @@ class LocalSocksDnsMux(
         return try {
             ctrl.tcpNoDelay = true
             ctrl.soTimeout = 6000
-            ctrl.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000)
+            ctrl.connect(InetSocketAddress(loopback, port), 5000)
             val input = DataInputStream(ctrl.getInputStream())
             val output = ctrl.getOutputStream()
 
@@ -301,7 +316,7 @@ class LocalSocksDnsMux(
     }
 
     private fun handleUdpAssociate(client: Socket, clientIn: InputStream, clientOut: OutputStream) {
-        val relaySocket = DatagramSocket(0, InetAddress.getLoopbackAddress())
+        val relaySocket = DatagramSocket(0, loopback)
         var upCtrl: Socket? = null
         var upstreamUdpTarget: InetSocketAddress? = null
 
@@ -538,6 +553,8 @@ class LocalSocksDnsMux(
     }
 
     companion object {
+        // Match the IPv4 address in the hev configuration and UDP ASSOCIATE reply.
+        private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         private const val MAX_CONCURRENT_CLIENTS = 256
     }
 }
