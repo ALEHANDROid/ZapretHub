@@ -1,0 +1,36 @@
+ZapretHub Android — уведомление о компоненте sing-box (GPLv3)
+================================================================
+
+Компонент: sing-box (SagerNet/sing-box), версия 1.14.12
+Лицензия: GNU General Public License v3.0 (GPLv3)
+Полный текст лицензии: android/LICENSE.singbox
+Также доступен онлайн: https://www.gnu.org/licenses/gpl-3.0.en.html
+
+sing-box используется в ZapretHub Android как встроенный SOCKS5-прокси
+для режима "Анти-БС" (VLESS/Reality, Trojan, Shadowsocks, SOCKS5, HTTP).
+Исходный код sing-box: https://github.com/SagerNet/sing-box (тег v1.14.12)
+
+Предоставление исходного кода (source offer)
+--------------------------------------------
+
+В соответствии с разделом 6 GPLv3, если вы получили бинарный файл
+libsingbox.so в составе ZapretHub Android, вы можете запросить
+полный соответствующий исходный код sing-box v1.14.12 на носителе,
+обычно используемом для обмена программным обеспечением, по разумной
+себестоимости физической доставки.
+
+Запрос направляйте на электронную почту, указанную в профиле
+https://github.com/ALEHANDROid, или создайте Issue в репозитории:
+https://github.com/ALEHANDROid/ZapretHub
+
+Предложение действительно в течение 3 лет с момента первой публикации
+соответствующего релиза ZapretHub Android.
+
+Прочие компоненты ZapretHub Android
+------------------------------------
+- hev-socks5-tunnel v2.21.0 — MIT (heiher/hev-socks5-tunnel)
+- ciadpi (hufrea/byedpi) v0.17.3 — MIT
+- usque v5.0.0 (arm64-v8a) — MIT (Diniboy1123/usque)
+
+Весь остальной код приложения (Kotlin, ресурсы, сборка) распространяется
+под лицензией репозитория ZapretHub (см. корень репозитория).

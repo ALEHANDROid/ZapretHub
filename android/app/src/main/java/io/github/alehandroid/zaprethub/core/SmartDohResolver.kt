@@ -418,7 +418,7 @@ class SmartDohResolver(
     private fun buildEmptyNoErrorResponse(query: ByteArray): ByteArray =
         buildErrorResponse(query, rcode = 0)
 
-    private fun buildIpv4Query(domain: String): ByteArray {
+    internal fun buildIpv4Query(domain: String): ByteArray {
         val out = ByteArrayOutputStream()
         val tx = ByteArray(2)
         random.nextBytes(tx)
