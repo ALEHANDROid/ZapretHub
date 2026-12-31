@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v1.7.0)'
+        required: true
+        default: ''
 
 permissions:
   contents: write
@@ -91,6 +96,13 @@ jobs:
           yes | "${SDKMANAGER}" --licenses > /dev/null || true
           "${SDKMANAGER}" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Detect build-tools version
+        id: detect-tools
+        run: |
+          BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1 | xargs basename)
+          echo "BUILD_TOOLS_VERSION=$BT_DIR" >> $GITHUB_OUTPUT
+          echo "Detected build-tools: $BT_DIR"
 
       - name: Build native libciadpi.so (hufrea/byedpi, MIT)
         run: |
@@ -198,11 +210,12 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
+          BUILD_TOOLS_VERSION: ${{ steps.detect-tools.outputs.BUILD_TOOLS_VERSION }}
         run: |
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon --stacktrace
           mkdir -p android_out
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"
 
           for abi in universal arm64-v8a; do
             src="android/app/build/outputs/apk/release/app-$abi-release.apk"
@@ -210,7 +223,6 @@ jobs:
             if [[ "$abi" == universal ]]; then out=ZapretHub-Android.apk; fi
 
             if [[ "${HAS_RELEASE_KEYSTORE}" == "true" ]]; then
-              # Verify release signature matches expected certificate
               "$tools/apksigner" verify --print-certs "$src" > "$RUNNER_TEMP/cert.txt"
               cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt")
               if [[ -n "${EXPECTED_CERT}" ]]; then
@@ -282,17 +294,54 @@ jobs:
           sha256sum -c ZapretHub-Android.apk.sha256
           sha256sum -c ZapretHub-Android-arm64-v8a.apk.sha256
 
+      - name: Delete existing release if present (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          gh release delete "${{ env.RELEASE_VERSION }}" --yes 2>/dev/null || true
+          gh release delete "${{ env.RELEASE_VERSION }}" --cleanup-tag 2>/dev/null || true
+
       - name: Create GitHub Release (Windows + Android)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+
+          RELEASE_NOTES=$(cat <<'EOF'
+## 🚀 ZapretHub ${{ env.RELEASE_VERSION }}
+
+Единый релиз для Windows и Android — обход DPI/ТСПУ, DNS-перехвата и региональных блокировок игр в 1 клик.
+
+### 🪟 Windows (`.NET 10`, WPF, single-file)
+- `ZapretHub.exe` — самодостаточный бинарник для win-x64
+- `ZapretHub.exe.sha256` — контрольная сумма SHA-256
+
+### 📱 Android (Kotlin, VpnService, без root)
+- `ZapretHub-Android.apk` — универсальный APK
+- `ZapretHub-Android-arm64-v8a.apk` — компактный APK только для arm64-v8a (~33 МБ)
+- `*.sha256` — контрольные суммы для каждого APK
+
+### 🔐 Безопасность
+- Все бинарники подписаны и проверяются по SHA-256 перед публикацией
+- В Git и релизах исключены пользовательские данные, логи, локальные пути и IP
+
+### 📦 Установка
+1. Скачайте нужный файл из раздела "Assets" ниже
+2. Windows: запустите `ZapretHub.exe` (первый запуск требует прав администратора)
+3. Android: установите APK, выдайте разрешение VPN, нажмите "ВКЛЮЧИТЬ"
+
+### 🐛 Обратная связь
+Сообщения об ошибках и предложения — в [GitHub Issues](https://github.com/ALEHANDROid/ZapretHub/issues).
+EOF
+)
+
           gh release create "${{ env.RELEASE_VERSION }}" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --latest=false \
-            --generate-notes \
+            --latest=true \
             --title "ZapretHub ${{ env.RELEASE_VERSION }}" \
+            --notes "$RELEASE_NOTES" \
             release_artifacts/zaprethub-windows/ZapretHub.exe \
             release_artifacts/zaprethub-windows/ZapretHub.exe.sha256 \
             release_artifacts/zaprethub-android/ZapretHub-Android.apk \
