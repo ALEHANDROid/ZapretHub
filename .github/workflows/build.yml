@@ -2,7 +2,7 @@ name: Build CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feature/zaprethub-2 ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -22,6 +22,9 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Build Windows diagnostics
+        run: dotnet build dev/ZapretHub.Dev/ZapretHub.Dev.csproj -c Release --warnaserror
+
       - name: Build Release
         run: dotnet build src/ZapretHub/ZapretHub.csproj -c Release --warnaserror
 
@@ -35,3 +38,21 @@ jobs:
           path: publish_out/ZapretHub.exe
           if-no-files-found: error
           retention-days: 14
+
+  android-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build diagnostics and verify test signature
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'build-tools;34.0.0'
+          bash dev/android/build.sh
+      - name: Test full Android sources without packaging VPN engines
+        run: gradle -p android testDebugUnitTest assembleDebug lintDebug --no-daemon

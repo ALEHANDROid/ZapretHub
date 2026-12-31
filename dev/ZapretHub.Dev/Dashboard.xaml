@@ -1,0 +1,66 @@
+<Window x:Class="ZapretHub.Dev.Dashboard" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="ZapretHub 2.0  ·  Диагностика" Width="980" Height="710" MinWidth="720" MinHeight="480" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14" Background="{DynamicResource Base2}" Foreground="{DynamicResource Ink2}">
+ <Window.Resources>
+  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="{DynamicResource Chip2}"/><Setter Property="Foreground" Value="{DynamicResource Ink2}"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="15,10"/><Setter Property="Margin" Value="0,3"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}" CornerRadius="11" Padding="{TemplateBinding Padding}">
+     <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".78"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".52"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="Border" x:Key="Sheet2"><Setter Property="CornerRadius" Value="19"/><Setter Property="Background" Value="{DynamicResource Card2}"/><Setter Property="Padding" Value="22,16"/><Setter Property="Margin" Value="0,0,0,12"/></Style>
+ </Window.Resources>
+ <DockPanel>
+  <Border Width="198" Background="{DynamicResource Card2}" Padding="18,26">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Bottom">
+     <Button Content="Сменить тему" Click="Theme"/>
+     <Button x:Name="Copy" Content="Копировать отчёт" Click="CopyReport" IsEnabled="False"/>
+    </StackPanel>
+    <StackPanel>
+     <TextBlock Text="ZapretHub" FontSize="25" FontWeight="Bold"/>
+     <TextBlock Text="2.0   /   PREVIEW 01" Foreground="{DynamicResource Accent2}" FontSize="12" Margin="1,3,0,32"/>
+     <Button Name="Overview" Content="Обзор" Click="Navigate"/>
+     <Button Name="SystemTab" Content="Сеть Windows" Click="Navigate"/>
+     <Button Name="LogTab" Content="Журнал" Click="Navigate"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,22">
+   <StackPanel>
+    <TextBlock Name="TitleText" FontSize="27" FontWeight="SemiBold" Margin="0,0,0,16"/>
+    <StackPanel Name="Home">
+     <Border Style="{StaticResource Sheet2}">
+      <StackPanel>
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Name="Probe" Background="#66E6CB" Foreground="#09292A" Content="Проверить все" Click="ProbeClick"/>
+        <StackPanel>
+         <TextBlock Text="ОТВЕТЫ HTTP 2xx" FontSize="12" Foreground="{DynamicResource Muted2}"/>
+         <TextBlock Name="Result" Text="Нет замеров" FontSize="22" FontWeight="SemiBold"/>
+        </StackPanel>
+       </DockPanel>
+       <TextBlock Text="Среднее время до ответа, мс   /   последние 20 проверок" Foreground="{DynamicResource Muted2}" Margin="0,14,0,2"/>
+       <Canvas Name="Chart" Height="72" SizeChanged="ResizeChart"/>
+      </StackPanel>
+     </Border>
+     <Border Style="{StaticResource Sheet2}"><StackPanel Name="Sites"/></Border>
+     <TextBlock Text="По одному HTTPS-запросу к каждому сайту через текущее подключение. Без cookies и перехода по ссылкам. Код 2xx не гарантирует работу приложения." Foreground="{DynamicResource Muted2}"/>
+    </StackPanel>
+    <StackPanel Name="Local">
+     <Border Style="{StaticResource Sheet2}"><StackPanel Name="Rows"/></Border>
+     <TextBlock Name="Hint" Margin="0,4,0,12"/>
+     <Button Name="Refresh" Content="Обновить данные Windows" Click="RefreshClick"/>
+    </StackPanel>
+    <Border Name="History" Style="{StaticResource Sheet2}"><TextBlock Name="Events" Text="Здесь появятся результаты проверок."/></Border>
+    <TextBlock Name="Footer" Margin="0,15,0,0" FontSize="12" Foreground="{DynamicResource Muted2}"/>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

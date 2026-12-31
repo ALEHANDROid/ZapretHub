@@ -64,7 +64,13 @@ class SettingsActivity : AppCompatActivity() {
             SmartDnsScope.ALL_NON_RU -> binding.rbScopeAllNonRu.isChecked = true
             SmartDnsScope.GAMES_ONLY -> binding.rbScopeGamesOnly.isChecked = true
         }
+        binding.rbPresetTune.text = DpiPreset.AUTO_TUNE.displayName
+        binding.rbPresetTtlThree.text = DpiPreset.FAKE_TTL3_DISORDER.displayName
+        binding.rbPresetTtlFive.text = DpiPreset.FAKE_TTL5_SPLIT.displayName
         when (prefs.dpiPreset) {
+            DpiPreset.FAKE_TTL5_SPLIT -> binding.rbPresetTtlFive.isChecked = true
+            DpiPreset.FAKE_TTL3_DISORDER -> binding.rbPresetTtlThree.isChecked = true
+            DpiPreset.AUTO_TUNE -> binding.rbPresetTune.isChecked = true
             DpiPreset.AUTO_BALANCED -> binding.rbPresetAuto.isChecked = true
             DpiPreset.DISORDER_TLSREC -> binding.rbPresetDisorder.isChecked = true
             DpiPreset.OOB_SPLIT -> binding.rbPresetOob.isChecked = true
@@ -122,6 +128,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         prefs.dpiPreset = when (binding.rgPreset.checkedRadioButtonId) {
             R.id.rbPresetDisorder -> DpiPreset.DISORDER_TLSREC
+            R.id.rbPresetTune -> DpiPreset.AUTO_TUNE
+            R.id.rbPresetTtlThree -> DpiPreset.FAKE_TTL3_DISORDER
+            R.id.rbPresetTtlFive -> DpiPreset.FAKE_TTL5_SPLIT
             R.id.rbPresetOob -> DpiPreset.OOB_SPLIT
             else -> DpiPreset.AUTO_BALANCED
         }

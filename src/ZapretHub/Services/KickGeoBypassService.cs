@@ -10,14 +10,8 @@ using Microsoft.Win32;
 namespace ZapretHub.Services;
 
 /// <summary>
-/// Smart Geo-Bypass Split-PAC + On-Demand Loopback Router:
-/// - On ZapretHub startup (allowGuiPsiphon=false), starts silently over embedded usque HTTP/2
-///   (zero Psiphon window, zero browser popup) with an in-process loopback HTTP/CONNECT router.
-/// - The instant the browser opens Kick (kick.com/web.kick.com/api.kick.com/player.kick.com —
-///   needed for slots/casino geo-bypass) or Miro/OpenAI/DeepL/Notion, the router automatically
-///   promotes to hidden usque->psiphon3.exe (non-RU egress, zero Psiphon window!).
-/// - Heavy video streams (stream.kick.com 1080p60, *.live-video.net, googlevideo.com), games,
-///   YouTube 4K, Twitch, Discord, banking, and .ru/.su/.рф sites stay DIRECT at full ISP speed.
+/// Automatic requests may use only a configured headless core.
+/// The desktop client requires an explicit interactive request.
 /// </summary>
 public static class KickGeoBypassService
 {
@@ -167,20 +161,31 @@ public static class KickGeoBypassService
         return cts;
     }
 
+    private const string RecoveryKey = @"Software\ZapretHub\Recovery";
+    private const string PreviousPac = "PreviousAutoConfigURL";
+
+    private static bool IsOurPac(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" &&
+        uri.AbsolutePath.Equals(PacPathMarker, StringComparison.OrdinalIgnoreCase);
+
     public static void CleanupStalePacOnStartup()
     {
         try
         {
             using var inet = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
-            var cur = inet?.GetValue("AutoConfigURL") as string ?? "";
-            if (cur.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) &&
-                cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
+            if (inet == null) return;
+            using var journal = Registry.CurrentUser.OpenSubKey(RecoveryKey, true);
+            if (IsOurPac(inet.GetValue("AutoConfigURL") as string))
             {
-                inet?.DeleteValue("AutoConfigURL", false);
+                var previous = journal?.GetValue(PreviousPac) as string;
+                RestoreValue(inet, "AutoConfigURL", string.IsNullOrEmpty(previous) ? null : previous, RegistryValueKind.String);
+                inet.Flush();
                 WinInetHelper.NotifySettingsChanged();
             }
+            journal?.DeleteValue(PreviousPac, false);
         }
-        catch { }
+        catch (Exception ex) { Trace.TraceWarning("PAC recovery failed: {0}", ex.GetType().Name); }
     }
 
     public static string[] NormalizeDomains(IEnumerable<string>? domains) =>
@@ -248,7 +253,7 @@ public static class KickGeoBypassService
         IEnumerable<string>? geoDomains = null,
         bool chainViaWarpProxy = true,
         int warpProxyPort = 40000,
-        bool allowGuiPsiphon = true,
+        bool allowGuiPsiphon = false,
         bool autoPromoteOnKick = true,
         string egressRegion = "")
     {
@@ -293,7 +298,7 @@ public static class KickGeoBypassService
             // keep the router and PAC alive so browser tabs never break!
             if (allowGuiPsiphon && IsRunning && !HasNonRuEgress)
             {
-                var okProm = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct);
+                var okProm = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct, allowGuiPsiphon);
                 return okProm
                     ? (true, LastStatus)
                     : (false, LastStatus);
@@ -323,7 +328,7 @@ public static class KickGeoBypassService
 
             if (useHeadlessCore || allowGuiPsiphon)
             {
-                var okBackend = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct);
+                var okBackend = await StartNonRuBackendLockedAsync(customPsiphonPath, chainViaWarpProxy, warpProxyPort, _egressRegion, domainList, progress, ct, allowGuiPsiphon);
                 if (okBackend) return (true, LastStatus);
                 if (allowGuiPsiphon)
                 {
@@ -341,7 +346,7 @@ public static class KickGeoBypassService
                     _httpPort = 0;
                     _socksPort = 0;
                 }
-                var promoteNote = autoPromoteOnKick ? " • авто-обход при открытии Kick" : "";
+                var promoteNote = autoPromoteOnKick && useHeadlessCore ? " • авто-обход при открытии Kick" : "";
                 SetStatus($"Активен (WARP HTTP/2 • {domainList.Length} доменов{promoteNote})");
                 progress?.Report("Geo-Bypass активен (тихий режим, без браузера)");
                 return (true, LastStatus);
@@ -406,7 +411,7 @@ public static class KickGeoBypassService
                 region = _egressRegion;
                 domains = _activeDomains;
             }
-            return await StartNonRuBackendLockedAsync(customPath, chainWarp, warpCfgPort, region, domains, progress, ct);
+            return await StartNonRuBackendLockedAsync(customPath, chainWarp, warpCfgPort, region, domains, progress, ct, allowGuiPsiphon: false);
         }
         catch { return false; }
         finally { LifecycleGate.Release(); }
@@ -454,7 +459,8 @@ public static class KickGeoBypassService
         string egressRegion,
         string[] domainList,
         IProgress<string>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowGuiPsiphon)
     {
         int currentWarpPort;
         string warpKind;
@@ -499,11 +505,11 @@ public static class KickGeoBypassService
             }
             else
             {
-                progress?.Report($"Headless psiphon-tunnel-core не запустился ({coreMsg}), пробую скрытый psiphon3.exe...");
+                progress?.Report($"Не удалось запустить psiphon-tunnel-core ({coreMsg}).");
             }
         }
 
-        // 2. Official signed psiphon3.exe with GUI completely hidden (0 visible window).
+        if (!usedHeadless && !allowGuiPsiphon) return false;
         if (!usedHeadless)
         {
             var exe = PsiphonService.FindPsiphonExe(customPsiphonPath);
@@ -892,12 +898,12 @@ public static class KickGeoBypassService
         bool shouldPromote;
         lock (Sync)
         {
-            shouldPromote = _autoPromoteOnKick && !HasNonRuEgress && IsAutoPromoteHost(targetHost);
+            shouldPromote = _autoPromoteOnKick && PsiphonCoreService.IsConfigured && !HasNonRuEgress && IsAutoPromoteHost(targetHost);
         }
 
         if (shouldPromote)
         {
-            // Trigger hidden usque->psiphon3.exe automatically when user opens Kick (slots/casino) or geo-locked AI/web!
+            // Never launch the desktop client in response to browser traffic.
             try
             {
                 using var promCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1082,9 +1088,27 @@ public static class KickGeoBypassService
 
     private static void ApplyAutoConfigUrl(string pacUrl)
     {
-        using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
-        ik?.SetValue("AutoConfigURL", pacUrl, RegistryValueKind.String);
-        lock (Sync) _autoConfigWasOwned = true;
+        using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true)
+            ?? throw new InvalidOperationException("Не удалось открыть настройки прокси.");
+        lock (Sync)
+        {
+            if (!_hasRegBackup) throw new InvalidOperationException("Сеанс прокси завершён.");
+            var current = ik.GetValue("AutoConfigURL") as string;
+            using var journal = Registry.CurrentUser.CreateSubKey(RecoveryKey);
+            if (!IsOurPac(current))
+            {
+                if (_autoConfigWasOwned) throw new InvalidOperationException("Прокси изменён другой программой.");
+                _origAutoConfigUrl = current;
+                journal.SetValue(PreviousPac, current ?? "", RegistryValueKind.String);
+                journal.Flush();
+            }
+            else
+            {
+                _origAutoConfigUrl = journal.GetValue(PreviousPac) is string saved && saved.Length > 0 ? saved : null;
+            }
+            ik.SetValue("AutoConfigURL", pacUrl, RegistryValueKind.String);
+            _autoConfigWasOwned = true;
+        }
         WinInetHelper.NotifySettingsChanged();
     }
 
@@ -1141,6 +1165,9 @@ public static class KickGeoBypassService
                         cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
                     {
                         RestoreValue(ik, "AutoConfigURL", autoCfg, RegistryValueKind.String);
+                        ik.Flush();
+                        using var journal = Registry.CurrentUser.OpenSubKey(RecoveryKey, true);
+                        journal?.DeleteValue(PreviousPac, false);
                         WinInetHelper.NotifySettingsChanged();
                     }
                 }

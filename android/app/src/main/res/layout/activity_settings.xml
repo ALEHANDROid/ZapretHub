@@ -276,6 +276,24 @@
                         android:layout_height="wrap_content"
                         android:text="OOB + TLSrec (если первый не открывает YouTube)"
                         android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbPresetTune"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbPresetTtlThree"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/text_primary" />
+
+                    <RadioButton
+                        android:id="@+id/rbPresetTtlFive"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/text_primary" />
                 </RadioGroup>
             </LinearLayout>
 

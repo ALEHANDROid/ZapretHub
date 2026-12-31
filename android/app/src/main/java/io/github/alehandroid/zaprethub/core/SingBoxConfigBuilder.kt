@@ -5,27 +5,83 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure-Kotlin builder generating sing-box v1.14+ JSON configs from user proxy URIs:
- * supports vless:// (Reality, TLS, WS, gRPC, HTTPUpgrade, HTTP/2), trojan://,
- * ss:// (SIP002 & legacy base64), socks5://, socks://, http://, https://.
+ * Pure-Kotlin builder generating sing-box v1.14+ JSON configs from:
+ * - single URI,
+ * - multiple newline-separated URIs, or
+ * - Base64-encoded subscription payloads.
  *
- * Includes anti-whitelist helpers:
- * - customSniOverride: overrides TLS server_name (e.g. a carrier-whitelisted RU SNI)
- *   without breaking WS/HTTPUpgrade Host routing headers.
- * - enableTlsFragment: turns on tls.fragment + tls.record_fragment for standard TLS
- *   (never applied to Reality, which requires unmodified ClientHello framing).
+ * Supported protocols:
+ * - vless:// (Reality, TLS, WS, gRPC, HTTPUpgrade, HTTP/2)
+ * - trojan://
+ * - ss:// (SIP002 & legacy base64)
+ * - hysteria2:// / hy2:// (Salamander obfs, port hopping, insecure, SNI)
+ * - tuic:// (v5 uuid:password, congestion_control, udp_relay_mode)
+ * - socks5:// / socks://
+ * - http:// / https://
+ *
+ * When 2+ valid nodes are present, builds a sing-box `urltest` outbound group tagged "proxy"
+ * for automatic latency selection and seamless failover against TSPU node drops!
  */
 object SingBoxConfigBuilder {
 
+    private val SUPPORTED_SCHEMES = listOf(
+        "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://",
+        "socks5://", "socks://", "http://", "https://"
+    )
+
+    fun extractUris(rawInput: String): List<String> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val directLines = splitCandidateLines(trimmed)
+        if (directLines.isNotEmpty()) return directLines
+
+        // Try Base64 subscription payload
+        val decoded = try {
+            decodeBase64Flexible(trimmed.replace("\\s+".toRegex(), ""))
+        } catch (_: Exception) {
+            ""
+        }
+        return if (decoded.isNotEmpty()) splitCandidateLines(decoded) else emptyList()
+    }
+
+    private fun splitCandidateLines(text: String): List<String> =
+        text.lines()
+            .map { it.trim() }
+            .filter { line -> SUPPORTED_SCHEMES.any { line.startsWith(it, ignoreCase = true) } }
+
+    fun countValidNodes(rawInput: String): Int {
+        val uris = extractUris(rawInput)
+        return uris.count { uri ->
+            try {
+                parseOutbound(uri, "test", "", false)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     fun validateUri(rawUri: String): String? {
         val trimmed = rawUri.trim()
-        if (trimmed.isEmpty()) return "Введите ссылку прокси (vless://, trojan://, ss://, socks5:// или http://)"
-        return try {
-            parseOutbound(trimmed, customSniOverride = "", enableTlsFragment = false)
-            null
-        } catch (e: Exception) {
-            e.message ?: "Некорректная ссылка прокси"
+        if (trimmed.isEmpty()) {
+            return "Введите ссылку(и) прокси (vless://, hysteria2://, tuic://, trojan://, ss://, socks5://, http://)"
         }
+        val uris = extractUris(trimmed)
+        if (uris.isEmpty()) {
+            return "Не найдено ни одной поддерживаемой ссылки (vless://, hy2://, tuic://, trojan://, ss://, socks5://, http://)"
+        }
+        var lastError: String? = null
+        var validCount = 0
+        for (u in uris) {
+            try {
+                parseOutbound(u, "proxy", customSniOverride = "", enableTlsFragment = false)
+                validCount++
+            } catch (e: Exception) {
+                lastError = e.message ?: "Некорректная ссылка прокси"
+            }
+        }
+        return if (validCount > 0) null else (lastError ?: "Некорректная ссылка прокси")
     }
 
     fun buildConfigJson(
@@ -34,10 +90,24 @@ object SingBoxConfigBuilder {
         customSniOverride: String = "",
         enableTlsFragment: Boolean = true
     ): String {
-        val outbound = parseOutbound(rawUri.trim(), customSniOverride.trim(), enableTlsFragment)
-        val root = JSONObject()
+        val candidates = extractUris(rawUri)
+        require(candidates.isNotEmpty()) { "Не задано ни одного рабочего узла прокси" }
 
-        // Log
+        val parsedNodes = mutableListOf<JSONObject>()
+        var lastErr: Exception? = null
+        for ((idx, uri) in candidates.withIndex()) {
+            try {
+                val tag = if (candidates.size == 1) "proxy" else "proxy-${idx + 1}"
+                parsedNodes.add(parseOutbound(uri, tag, customSniOverride.trim(), enableTlsFragment))
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        if (parsedNodes.isEmpty()) {
+            throw IllegalArgumentException(lastErr?.message ?: "Ни один узел из списка не прошёл проверку")
+        }
+
+        val root = JSONObject()
         root.put(
             "log",
             JSONObject()
@@ -45,7 +115,6 @@ object SingBoxConfigBuilder {
                 .put("timestamp", false)
         )
 
-        // DNS (sing-box 1.12+ typed format; Yandex UDP/53 stays local inside RU for bootstrapping hostnames)
         val dnsServers = JSONArray().put(
             JSONObject()
                 .put("tag", "bootstrap-dns")
@@ -60,25 +129,44 @@ object SingBoxConfigBuilder {
                 .put("strategy", "prefer_ipv4")
         )
 
-        // Inbound: local SOCKS5 (no deprecated sniff fields on inbound in sing-box 1.12+)
-        val inbound = JSONObject()
-            .put("type", "socks")
-            .put("tag", "socks-in")
-            .put("listen", "127.0.0.1")
-            .put("listen_port", listenPort)
-        root.put("inbounds", JSONArray().put(inbound))
-
-        // Outbounds
-        val outbounds = JSONArray()
-            .put(outbound)
-            .put(
+        root.put(
+            "inbounds",
+            JSONArray().put(
                 JSONObject()
-                    .put("type", "direct")
-                    .put("tag", "direct")
+                    .put("type", "socks")
+                    .put("tag", "socks-in")
+                    .put("listen", "127.0.0.1")
+                    .put("listen_port", listenPort)
             )
+        )
+
+        val outbounds = JSONArray()
+        if (parsedNodes.size >= 2) {
+            val tags = JSONArray()
+            for (node in parsedNodes) {
+                tags.put(node.getString("tag"))
+            }
+            // Automatic failover & lowest-latency relay selection
+            outbounds.put(
+                JSONObject()
+                    .put("type", "urltest")
+                    .put("tag", "proxy")
+                    .put("outbounds", tags)
+                    .put("url", "https://www.gstatic.com/generate_204")
+                    .put("interval", "3m")
+                    .put("tolerance", 80)
+                    .put("idle_timeout", "30m")
+                    .put("interrupt_exist_connections", false)
+            )
+        }
+        for (node in parsedNodes) outbounds.put(node)
+        outbounds.put(
+            JSONObject()
+                .put("type", "direct")
+                .put("tag", "direct")
+        )
         root.put("outbounds", outbounds)
 
-        // Route: sniff via rule action + keep private & Russian domains direct
         val rules = JSONArray()
             .put(
                 JSONObject()
@@ -106,21 +194,28 @@ object SingBoxConfigBuilder {
         return root.toString(2)
     }
 
-    private fun parseOutbound(raw: String, customSniOverride: String, enableTlsFragment: Boolean): JSONObject {
+    private fun parseOutbound(
+        raw: String,
+        tag: String,
+        customSniOverride: String,
+        enableTlsFragment: Boolean
+    ): JSONObject {
         val schemeEnd = raw.indexOf("://")
-        require(schemeEnd > 0) { "Ссылка должна начинаться со схемы (vless://, trojan://, ss://, socks5://, http://)" }
+        require(schemeEnd > 0) { "Ссылка должна начинаться со схемы (vless://, hy2://, tuic://, trojan://, ss://, socks5://, http://)" }
         val scheme = raw.substring(0, schemeEnd).lowercase()
         return when (scheme) {
-            "vless" -> parseVless(raw, customSniOverride, enableTlsFragment)
-            "trojan" -> parseTrojan(raw, customSniOverride, enableTlsFragment)
-            "ss" -> parseShadowsocks(raw)
-            "socks5", "socks" -> parseSocks(raw)
-            "http", "https" -> parseHttp(raw, isHttps = scheme == "https", customSniOverride, enableTlsFragment)
-            else -> throw IllegalArgumentException("Неподдерживаемый протокол: $scheme:// (поддерживаются vless, trojan, ss, socks5, http)")
+            "vless" -> parseVless(raw, tag, customSniOverride, enableTlsFragment)
+            "trojan" -> parseTrojan(raw, tag, customSniOverride, enableTlsFragment)
+            "ss" -> parseShadowsocks(raw, tag)
+            "hysteria2", "hy2" -> parseHysteria2(raw, tag, customSniOverride)
+            "tuic" -> parseTuic(raw, tag, customSniOverride)
+            "socks5", "socks" -> parseSocks(raw, tag)
+            "http", "https" -> parseHttp(raw, tag, isHttps = scheme == "https", customSniOverride, enableTlsFragment)
+            else -> throw IllegalArgumentException("Неподдерживаемый протокол: $scheme://")
         }
     }
 
-    private fun parseVless(raw: String, sniOverride: String, enableTlsFragment: Boolean): JSONObject {
+    private fun parseVless(raw: String, tag: String, sniOverride: String, enableTlsFragment: Boolean): JSONObject {
         val parsed = splitUri(raw)
         val uuid = percentDecode(parsed.userInfo)
         require(uuid.isNotBlank()) { "В ссылке vless:// отсутствует UUID" }
@@ -129,7 +224,7 @@ object SingBoxConfigBuilder {
 
         val out = JSONObject()
             .put("type", "vless")
-            .put("tag", "proxy")
+            .put("tag", tag)
             .put("server", parsed.host)
             .put("server_port", port)
             .put("uuid", uuid)
@@ -147,7 +242,7 @@ object SingBoxConfigBuilder {
         return out
     }
 
-    private fun parseTrojan(raw: String, sniOverride: String, enableTlsFragment: Boolean): JSONObject {
+    private fun parseTrojan(raw: String, tag: String, sniOverride: String, enableTlsFragment: Boolean): JSONObject {
         val parsed = splitUri(raw)
         val password = percentDecode(parsed.userInfo)
         require(password.isNotBlank()) { "В ссылке trojan:// отсутствует пароль" }
@@ -156,7 +251,7 @@ object SingBoxConfigBuilder {
 
         val out = JSONObject()
             .put("type", "trojan")
-            .put("tag", "proxy")
+            .put("tag", tag)
             .put("server", parsed.host)
             .put("server_port", port)
             .put("password", password)
@@ -170,15 +265,90 @@ object SingBoxConfigBuilder {
         return out
     }
 
-    private fun parseShadowsocks(raw: String): JSONObject {
-        // Supports SIP002 (ss://base64(method:pass)@host:port#tag) and legacy (ss://base64(method:pass@host:port)#tag)
+    private fun parseHysteria2(raw: String, tag: String, sniOverride: String): JSONObject {
+        val parsed = splitUri(raw)
+        val password = percentDecode(parsed.userInfo)
+        require(password.isNotBlank()) { "В ссылке hysteria2:// отсутствует пароль" }
+        val port = parsed.port ?: 443
+        val q = parseQuery(parsed.query)
+
+        val out = JSONObject()
+            .put("type", "hysteria2")
+            .put("tag", tag)
+            .put("server", parsed.host)
+            .put("server_port", port)
+            .put("password", password)
+
+        val mport = q["mport"]?.trim().orEmpty()
+        if (mport.isNotEmpty()) {
+            val ports = mport.split(',').mapNotNull { seg ->
+                val clean = seg.trim().replace('-', ':')
+                if (clean.contains(':')) clean else null
+            }
+            if (ports.isNotEmpty()) out.put("server_ports", JSONArray(ports))
+        }
+
+        val obfs = q["obfs"]?.trim().orEmpty()
+        val obfsPass = q["obfs-password"]?.trim().orEmpty()
+        if (obfs.equals("salamander", ignoreCase = true) && obfsPass.isNotEmpty()) {
+            out.put(
+                "obfs",
+                JSONObject()
+                    .put("type", "salamander")
+                    .put("password", obfsPass)
+            )
+        }
+
+        q["up"]?.toIntOrNull()?.takeIf { it > 0 }?.let { out.put("up_mbps", it) }
+        q["down"]?.toIntOrNull()?.takeIf { it > 0 }?.let { out.put("down_mbps", it) }
+
+        val sni = sniOverride.ifBlank { q["sni"] ?: q["peer"] ?: parsed.host }
+        val tls = JSONObject()
+            .put("enabled", true)
+            .put("server_name", sni)
+            .put("alpn", JSONArray(listOf("h3")))
+        val insecure = q["insecure"] ?: q["allowInsecure"]
+        if (insecure == "1" || insecure.equals("true", ignoreCase = true)) tls.put("insecure", true)
+        out.put("tls", tls)
+        return out
+    }
+
+    private fun parseTuic(raw: String, tag: String, sniOverride: String): JSONObject {
+        val parsed = splitUri(raw)
+        val colon = parsed.userInfo.indexOf(':')
+        require(colon > 0 && colon < parsed.userInfo.lastIndex) { "В ссылке tuic:// требуется uuid:password" }
+        val uuid = percentDecode(parsed.userInfo.substring(0, colon))
+        val password = percentDecode(parsed.userInfo.substring(colon + 1))
+        val port = parsed.port ?: 443
+        val q = parseQuery(parsed.query)
+
+        val out = JSONObject()
+            .put("type", "tuic")
+            .put("tag", tag)
+            .put("server", parsed.host)
+            .put("server_port", port)
+            .put("uuid", uuid)
+            .put("password", password)
+            .put("congestion_control", q["congestion_control"] ?: q["cc"] ?: "bbr")
+            .put("udp_relay_mode", q["udp_relay_mode"] ?: "native")
+
+        val sni = sniOverride.ifBlank { q["sni"] ?: parsed.host }
+        val alpn = q["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() } ?: listOf("h3")
+        val tls = JSONObject()
+            .put("enabled", true)
+            .put("server_name", sni)
+            .put("alpn", JSONArray(alpn))
+        val insecure = q["allow_insecure"] ?: q["allowInsecure"] ?: q["insecure"]
+        if (insecure == "1" || insecure.equals("true", ignoreCase = true)) tls.put("insecure", true)
+        out.put("tls", tls)
+        return out
+    }
+
+    private fun parseShadowsocks(raw: String, tag: String): JSONObject {
         val noScheme = raw.substringAfter("://").substringBefore('#')
         val withoutQuery = noScheme.substringBefore('?')
-        val working = if (withoutQuery.contains('@')) {
-            withoutQuery
-        } else {
-            decodeBase64Flexible(withoutQuery)
-        }
+        val working = if (withoutQuery.contains('@')) withoutQuery else decodeBase64Flexible(withoutQuery)
         val atIdx = working.lastIndexOf('@')
         require(atIdx > 0) { "Некорректный формат ss:// ссылки" }
         val userPartRaw = working.substring(0, atIdx)
@@ -197,19 +367,19 @@ object SingBoxConfigBuilder {
         val (host, port) = splitHostPort(hostPartRaw, defaultPort = 8388)
         return JSONObject()
             .put("type", "shadowsocks")
-            .put("tag", "proxy")
+            .put("tag", tag)
             .put("server", host)
             .put("server_port", port)
             .put("method", method)
             .put("password", password)
     }
 
-    private fun parseSocks(raw: String): JSONObject {
+    private fun parseSocks(raw: String, tag: String): JSONObject {
         val parsed = splitUri(raw)
         val port = parsed.port ?: 1080
         val out = JSONObject()
             .put("type", "socks")
-            .put("tag", "proxy")
+            .put("tag", tag)
             .put("server", parsed.host)
             .put("server_port", port)
             .put("version", "5")
@@ -225,13 +395,19 @@ object SingBoxConfigBuilder {
         return out
     }
 
-    private fun parseHttp(raw: String, isHttps: Boolean, sniOverride: String, enableTlsFragment: Boolean): JSONObject {
+    private fun parseHttp(
+        raw: String,
+        tag: String,
+        isHttps: Boolean,
+        sniOverride: String,
+        enableTlsFragment: Boolean
+    ): JSONObject {
         val parsed = splitUri(raw)
         val port = parsed.port ?: if (isHttps) 443 else 8080
         val q = parseQuery(parsed.query)
         val out = JSONObject()
             .put("type", "http")
-            .put("tag", "proxy")
+            .put("tag", tag)
             .put("server", parsed.host)
             .put("server_port", port)
         if (parsed.userInfo.isNotEmpty()) {
@@ -289,7 +465,6 @@ object SingBoxConfigBuilder {
             if (sid.isNotEmpty()) reality.put("short_id", sid)
             tls.put("reality", reality)
         } else if (enableTlsFragment) {
-            // Fragmentation for standard TLS/WS/gRPC/HTTPS (do NOT apply inside Reality)
             tls.put("fragment", true)
             tls.put("fragment_fallback_delay", "500ms")
             tls.put("record_fragment", true)
@@ -337,7 +512,7 @@ object SingBoxConfigBuilder {
                 if (!host.isNullOrEmpty()) http.put("host", JSONArray(host))
                 http
             }
-            else -> throw IllegalArgumentException("Неподдерживаемый транспорт: $netType")
+            else -> throw IllegalArgumentException("Неподдерживаемый транспорт в sing-box: $netType")
         }
     }
 
@@ -403,7 +578,6 @@ object SingBoxConfigBuilder {
         return map
     }
 
-    /** RFC-3986 percent-decoding that preserves literal '+' characters (unlike URLDecoder). */
     private fun percentDecode(input: String): String {
         if (!input.contains('%')) return input
         val out = java.io.ByteArrayOutputStream(input.length)
@@ -419,8 +593,7 @@ object SingBoxConfigBuilder {
                     continue
                 }
             }
-            val bytes = ch.toString().toByteArray(Charsets.UTF_8)
-            out.write(bytes)
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
             i++
         }
         return String(out.toByteArray(), Charsets.UTF_8)

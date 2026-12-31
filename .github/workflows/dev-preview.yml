@@ -1,0 +1,76 @@
+name: ZapretHub Dev 2.0 Preview 1
+on:
+  push:
+    branches: [deploy/dev-2.0-preview1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zaprethub-dev-preview-1
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Package standalone Windows diagnostics
+        run: |
+          set -euo pipefail
+          mkdir dist
+          dotnet publish dev/ZapretHub.Dev -c Release -r win-x64 --no-self-contained -o publish --warnaserror
+          cp dev/ZapretHub.Dev/README.txt publish/
+          test -s publish/ZapretHub.Dev.exe
+          test -s publish/ZapretHub.Dev.dll
+          (cd publish && zip -q ../dist/ZapretHub-Dev-2.0-preview1-win-x64.zip ./*)
+          unzip -t dist/*.zip
+      - name: Package standalone Android diagnostics
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          bash dev/android/build.sh
+          cp dev/android/ZapretHub-Dev.apk dist/ZapretHub-Dev-2.0-preview1.apk
+          cd dist
+          sha256sum *.zip *.apk > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-preview
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  prerelease:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-preview
+          path: dist
+      - name: Publish once, keep stable Latest
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          gh release create dev-v2.0.0-preview.1 --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "ZapretHub Dev 2.0 Preview 1 • Windows + Android" \
+            --notes "Предварительные сборки диагностики. Без VPN-движков и изменения сетевых настроек. Проверка пяти сайтов запускается вручную. Windows x64 требует .NET 10 Desktop Runtime, EXE без подписи издателя. Android 10+ использует отдельный пакет и временную тестовую подпись. При смене ключа потребуется удалить предыдущую Dev-версию. Стабильные приложения не заменяются." \
+            ZapretHub-Dev-2.0-preview1-win-x64.zip ZapretHub-Dev-2.0-preview1.apk SHA256SUMS.txt

@@ -17,11 +17,13 @@
     <DebugType>none</DebugType>
     <AssemblyName>ZapretHub</AssemblyName>
     <RootNamespace>ZapretHub</RootNamespace>
-    <Version>1.6.2</Version>
+    <Version>2.0.0-preview.1</Version>
     <Authors>ZapretHub</Authors>
     <Description>Лёгкий автономный центр обхода блокировок для Windows</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Page Include="../../dev/ZapretHub.Dev/Dashboard.xaml" Link="Diagnostics/Dashboard.xaml" />
+    <Compile Include="../../dev/ZapretHub.Dev/Dashboard.xaml.cs" Link="Diagnostics/Dashboard.xaml.cs" />
     <Resource Include="Assets\ZapretHub.ico" />
   </ItemGroup>
 </Project>

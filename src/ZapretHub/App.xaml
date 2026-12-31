@@ -4,22 +4,22 @@
              StartupUri="MainWindow.xaml"
              ShutdownMode="OnExplicitShutdown">
   <Application.Resources>
-    <SolidColorBrush x:Key="BgBrush" Color="#0B0F17"/>
+    <SolidColorBrush x:Key="BgBrush" Color="#0B1120"/>
     <SolidColorBrush x:Key="SidebarBrush" Color="#101622"/>
-    <SolidColorBrush x:Key="CardBrush" Color="#141C2B"/>
-    <SolidColorBrush x:Key="CardAltBrush" Color="#1A2436"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#141F32"/>
+    <SolidColorBrush x:Key="CardAltBrush" Color="#22334D"/>
     <SolidColorBrush x:Key="BorderBrushDark" Color="#26344B"/>
     <SolidColorBrush x:Key="BorderBrushHover" Color="#3D5275"/>
     <SolidColorBrush x:Key="InputBgBrush" Color="#0D131F"/>
-    <SolidColorBrush x:Key="AccentBrush" Color="#6366F1"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#5057CD"/>
     <SolidColorBrush x:Key="AccentHoverBrush" Color="#7578F5"/>
-    <SolidColorBrush x:Key="SuccessBrush" Color="#10B981"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#34D4B2"/>
     <SolidColorBrush x:Key="WarningBrush" Color="#F59E0B"/>
     <SolidColorBrush x:Key="DangerBrush" Color="#F43F5E"/>
     <SolidColorBrush x:Key="VpnBrush" Color="#38BDF8"/>
     <SolidColorBrush x:Key="HybridBrush" Color="#A855F7"/>
     <SolidColorBrush x:Key="TextBrush" Color="#F1F5F9"/>
-    <SolidColorBrush x:Key="MutedBrush" Color="#94A3B8"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#ABC0D9"/>
 
     <Style TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
@@ -150,7 +150,7 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="#10B981"/>
+                <Setter TargetName="bd" Property="Background" Value="#34D4B2"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
@@ -416,7 +416,7 @@
                 <Setter TargetName="tb" Property="Background" Value="#475569"/>
               </Trigger>
               <Trigger Property="IsDragging" Value="True">
-                <Setter TargetName="tb" Property="Background" Value="#6366F1"/>
+                <Setter TargetName="tb" Property="Background" Value="#5057CD"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>

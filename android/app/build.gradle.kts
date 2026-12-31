@@ -11,11 +11,16 @@ android {
         applicationId = "io.github.alehandroid.zaprethub"
         minSdk = 29
         targetSdk = 35
-        versionCode = 110
-        versionName = "1.1.0"
+        versionCode = 200
+        versionName = "2.0.0-preview.1"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -37,11 +42,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -64,7 +65,7 @@ android {
 
     packaging {
         jniLibs {
-            // Required so Android 10+ extracts libciadpi.so into nativeLibraryDir with exec permission
+            // Required so Android 10+ extracts native CLI binaries into nativeLibraryDir with exec permission
             useLegacyPackaging = true
         }
     }
@@ -76,6 +77,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
