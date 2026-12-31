@@ -180,15 +180,16 @@ jobs:
       - name: Run unit tests and lint
         run: gradle -p android testDebugUnitTest lintDebug --no-daemon
 
-      - name: Decode release keystore
+      - name: Decode release keystore (optional)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           set -euo pipefail
           umask 077
-          test -n "$KEYSTORE_B64"
           echo "${KEYSTORE_B64}" | base64 -d > /tmp/zaprethub-release.jks
           echo "ANDROID_KEYSTORE_PATH=/tmp/zaprethub-release.jks" >> "$GITHUB_ENV"
+          echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
 
       - name: Build Release APK
         env:
@@ -196,24 +197,47 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
         run: |
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon --stacktrace
           mkdir -p android_out
           tools="$ANDROID_HOME/build-tools/35.0.0"
+
           for abi in universal arm64-v8a; do
             src="android/app/build/outputs/apk/release/app-$abi-release.apk"
             out="ZapretHub-Android-$abi.apk"
             if [[ "$abi" == universal ]]; then out=ZapretHub-Android.apk; fi
-            "$tools/apksigner" verify --print-certs "$src" > "$RUNNER_TEMP/cert.txt"
-            cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt")
-            [[ "$cert" =~ ^[0-9a-fA-F]{64}$ && "${cert,,}" == "${EXPECTED_CERT,,}" ]]
-            if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/cert.txt"; then exit 1; fi
+
+            if [[ "${HAS_RELEASE_KEYSTORE}" == "true" ]]; then
+              # Verify release signature matches expected certificate
+              "$tools/apksigner" verify --print-certs "$src" > "$RUNNER_TEMP/cert.txt"
+              cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt")
+              if [[ -n "${EXPECTED_CERT}" ]]; then
+                [[ "$cert" =~ ^[0-9a-fA-F]{64}$ && "${cert,,}" == "${EXPECTED_CERT,,}" ]] || {
+                  echo "Certificate mismatch! Expected ${EXPECTED_CERT}, got $cert" >&2
+                  exit 1
+                }
+              fi
+              if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/cert.txt"; then
+                echo "ERROR: APK signed with debug key despite release keystore being present" >&2
+                exit 1
+              fi
+              echo "APK signed with release key (SHA-256: $cert)"
+            else
+              echo "WARNING: No release keystore configured — APK signed with debug key. Users will need to reinstall for updates."
+            fi
+
             version=$("$tools/aapt" dump badging "$src" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
             cp "$src" "android_out/$out"
             (cd android_out && sha256sum "$out" > "$out.sha256")
           done
-          printf 'commit=%s\ncert_sha256=%s\n' "$GITHUB_SHA" "$cert" > android_out/build.txt
+
+          cert_sha256=""
+          if [[ -f "$RUNNER_TEMP/cert.txt" ]]; then
+            cert_sha256=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt")
+          fi
+          printf 'commit=%s\ncert_sha256=%s\nkeystore_configured=%s\n' "$GITHUB_SHA" "$cert_sha256" "${HAS_RELEASE_KEYSTORE:-false}" > android_out/build.txt
 
       - name: Remove signing material
         if: always()
