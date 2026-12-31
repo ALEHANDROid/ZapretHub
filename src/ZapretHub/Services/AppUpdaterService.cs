@@ -54,8 +54,7 @@ public static class AppUpdaterService
                 foreach (var asset in assets.EnumerateArray())
                 {
                     var name = asset.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
-                    if (!name.Equals(ExpectedAssetName, StringComparison.OrdinalIgnoreCase) &&
-                        !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    if (!name.Equals(ExpectedAssetName, StringComparison.OrdinalIgnoreCase))
                         continue;
 
                     result.ZipName = name;
@@ -67,13 +66,13 @@ public static class AppUpdaterService
                         if (dig.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                             result.ZipSha256 = dig["sha256:".Length..].Trim();
                     }
-                    if (name.Equals(ExpectedAssetName, StringComparison.OrdinalIgnoreCase))
-                        break;
+                    break;
                 }
             }
 
             result.HasUpdate = ZapretUpdaterService.IsNewerVersion(result.LocalVersion, result.LatestVersion);
-            result.Error = "";
+            if (result.HasUpdate && string.IsNullOrWhiteSpace(result.ZipUrl))
+                result.Error = "Релиз ещё не содержит ZapretHub-Portable.zip.";
             return result;
         }
         catch (Exception ex)
@@ -180,7 +179,7 @@ $errors = New-Object System.Collections.Generic.List[string]
 function Copy-Retry([string]$from, [string]$to) {{
     for ($a = 0; $a -lt 8; $a++) {{
         try {{
-            Copy-Item -Path $from -Destination $to -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
             return $true
         }} catch {{
             if ($a -eq 7) {{ $errors.Add(""$to : $($_.Exception.Message)"") }}
@@ -276,6 +275,13 @@ if ((Test-Path $srcZap) -and (Test-Path $dstZap)) {{
     }}
 }}
 
+if ($errors.Count -gt 0) {{
+    $errors | Set-Content -LiteralPath (Join-Path $env:TEMP 'ZapretHub_update_error.log') -Encoding UTF8
+    Add-Type -AssemblyName PresentationFramework
+    [System.Windows.MessageBox]::Show('Обновление прервано. Возможна частичная замена файлов. Переустановите программу из проверенного архива. Журнал: %TEMP%\ZapretHub_update_error.log', 'ZapretHub')
+    exit 1
+}}
+
 # 4. Update .installed marker & Add/Remove Programs DisplayVersion when installed
 $marker = Join-Path $dst '.installed'
 if (Test-Path $marker) {{
@@ -284,11 +290,6 @@ if (Test-Path $marker) {{
     if (Test-Path $uninstKey) {{
         Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{ver}' -ErrorAction SilentlyContinue
     }}
-}}
-
-if ($errors.Count -gt 0) {{
-    $logPath = Join-Path $env:TEMP 'ZapretHub_update_error.log'
-    $errors | Set-Content -Path $logPath -Encoding UTF8 -ErrorAction SilentlyContinue
 }}
 
 # 5. Relaunch updated ZapretHub

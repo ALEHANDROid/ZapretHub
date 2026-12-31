@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = AppPreferences(this)
-        binding.txtVersionBadge.text = "Android v${BuildConfig.VERSION_NAME} • Все игры + Анти-БС"
+        binding.txtVersionBadge.text = "Android v${BuildConfig.VERSION_NAME}"
         binding.switchSmartDns.isChecked = prefs.smartDnsEnabled
 
         binding.btnPower.setOnClickListener { onPowerClicked() }
@@ -134,10 +134,10 @@ class MainActivity : AppCompatActivity() {
                 ringBg?.setColor(0xFF0D3326.toInt())
                 ringBg?.setStroke(dp(3), 0xFF10B981.toInt())
                 binding.powerRing.background = ringBg
-                binding.btnPower.text = "⏻\nРАБОТАЕТ"
+                binding.btnPower.text = "⏻\nОтключить"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF0F2E24.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFF10B981.toInt())
-                binding.txtHeadline.text = "Свободный интернет"
+                binding.txtHeadline.text = "VPN подключён"
                 binding.txtSubline.text = snap.detail.ifBlank { "Обход активен" }
 
                 val engineLabel = snap.activeEngine.ifBlank { "Активен" }
@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
                 ringBg?.setColor(0xFF2B141B.toInt())
                 ringBg?.setStroke(dp(3), 0xFFF43F5E.toInt())
                 binding.powerRing.background = ringBg
-                binding.btnPower.text = "⏻\nВКЛЮЧИТЬ"
+                binding.btnPower.text = "⏻\nВключить"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF1B2538.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFFF43F5E.toInt())
                 binding.txtHeadline.text = if (snap.whitelistWarning) "Жёсткий белый список" else "Ошибка запуска"
@@ -185,10 +185,10 @@ class MainActivity : AppCompatActivity() {
                 ringBg?.setColor(0xFF162033.toInt())
                 ringBg?.setStroke(dp(3), 0xFF334155.toInt())
                 binding.powerRing.background = ringBg
-                binding.btnPower.text = "⏻\nВКЛЮЧИТЬ"
+                binding.btnPower.text = "⏻\nВключить"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF1B2538.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFF475569.toInt())
-                binding.txtHeadline.text = "Защита выключена"
+                binding.txtHeadline.text = "Не подключено"
                 binding.txtSubline.text = modeHint(prefs.bypassMode)
                 setDot(binding.dotMedia, binding.txtMediaStatus, null, "Выкл.")
                 setDot(binding.dotGames, binding.txtGamesStatus, null, "Готово")

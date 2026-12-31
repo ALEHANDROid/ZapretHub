@@ -167,20 +167,31 @@ public static class KickGeoBypassService
         return cts;
     }
 
+    private const string RecoveryKey = @"Software\ZapretHub\Recovery";
+    private const string PreviousPac = "PreviousAutoConfigURL";
+
+    private static bool IsOurPac(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" &&
+        uri.AbsolutePath.Equals(PacPathMarker, StringComparison.OrdinalIgnoreCase);
+
     public static void CleanupStalePacOnStartup()
     {
         try
         {
             using var inet = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
-            var cur = inet?.GetValue("AutoConfigURL") as string ?? "";
-            if (cur.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) &&
-                cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
+            if (inet == null) return;
+            using var journal = Registry.CurrentUser.OpenSubKey(RecoveryKey, true);
+            if (IsOurPac(inet.GetValue("AutoConfigURL") as string))
             {
-                inet?.DeleteValue("AutoConfigURL", false);
+                var previous = journal?.GetValue(PreviousPac) as string;
+                RestoreValue(inet, "AutoConfigURL", string.IsNullOrEmpty(previous) ? null : previous, RegistryValueKind.String);
+                inet.Flush();
                 WinInetHelper.NotifySettingsChanged();
             }
+            journal?.DeleteValue(PreviousPac, false);
         }
-        catch { }
+        catch (Exception ex) { Trace.TraceWarning("PAC recovery failed: {0}", ex.GetType().Name); }
     }
 
     public static string[] NormalizeDomains(IEnumerable<string>? domains) =>
@@ -1082,9 +1093,27 @@ public static class KickGeoBypassService
 
     private static void ApplyAutoConfigUrl(string pacUrl)
     {
-        using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true);
-        ik?.SetValue("AutoConfigURL", pacUrl, RegistryValueKind.String);
-        lock (Sync) _autoConfigWasOwned = true;
+        using var ik = Registry.CurrentUser.OpenSubKey(InternetSettingsRegPath, true)
+            ?? throw new InvalidOperationException("Не удалось открыть настройки прокси.");
+        lock (Sync)
+        {
+            if (!_hasRegBackup) throw new InvalidOperationException("Сеанс прокси завершён.");
+            var current = ik.GetValue("AutoConfigURL") as string;
+            using var journal = Registry.CurrentUser.CreateSubKey(RecoveryKey);
+            if (!IsOurPac(current))
+            {
+                if (_autoConfigWasOwned) throw new InvalidOperationException("Прокси изменён другой программой.");
+                _origAutoConfigUrl = current;
+                journal.SetValue(PreviousPac, current ?? "", RegistryValueKind.String);
+                journal.Flush();
+            }
+            else
+            {
+                _origAutoConfigUrl = journal.GetValue(PreviousPac) is string saved && saved.Length > 0 ? saved : null;
+            }
+            ik.SetValue("AutoConfigURL", pacUrl, RegistryValueKind.String);
+            _autoConfigWasOwned = true;
+        }
         WinInetHelper.NotifySettingsChanged();
     }
 
@@ -1141,6 +1170,9 @@ public static class KickGeoBypassService
                         cur.Contains(PacPathMarker, StringComparison.OrdinalIgnoreCase))
                     {
                         RestoreValue(ik, "AutoConfigURL", autoCfg, RegistryValueKind.String);
+                        ik.Flush();
+                        using var journal = Registry.CurrentUser.OpenSubKey(RecoveryKey, true);
+                        journal?.DeleteValue(PreviousPac, false);
                         WinInetHelper.NotifySettingsChanged();
                     }
                 }

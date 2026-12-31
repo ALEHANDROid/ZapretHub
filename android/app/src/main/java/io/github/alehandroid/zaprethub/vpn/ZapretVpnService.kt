@@ -350,14 +350,8 @@ class ZapretVpnService : VpnService() {
 
             val pm = packageManager
             if (prefs.routingMode == RoutingMode.SELECTED_ONLY) {
-                val allowed = prefs.selectedPackages.filter { it != packageName && isInstalled(pm, it) }
-                if (allowed.isNotEmpty()) {
-                    for (pkg in allowed) {
-                        try { builder.addAllowedApplication(pkg) } catch (_: Exception) {}
-                    }
-                } else {
-                    applyExclusions(builder, pm)
-                }
+                val allowed = selectedApplications(prefs.selectedPackages, packageName) { isInstalled(pm, it) }
+                for (pkg in allowed) builder.addAllowedApplication(pkg)
             } else {
                 applyExclusions(builder, pm)
             }
@@ -656,7 +650,8 @@ class ZapretVpnService : VpnService() {
         synchronized(tail) { tail.joinToString(" | ").ifBlank { "проверьте параметры" } }
 
     private fun applyExclusions(builder: Builder, pm: PackageManager) {
-        try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+        // Always exclude ZapretHub itself so ciadpi, usque, sing-box & SmartDohResolver never loop through TUN
+        builder.addDisallowedApplication(packageName)
         val excluded = buildSet {
             addAll(prefs.excludedPackages)
             if (prefs.excludeRuAppsByDefault) addAll(BypassConfig.DEFAULT_EXCLUDED_RU_PACKAGES)
@@ -664,7 +659,7 @@ class ZapretVpnService : VpnService() {
         for (pkg in excluded) {
             if (pkg == packageName) continue
             if (isInstalled(pm, pkg)) {
-                try { builder.addDisallowedApplication(pkg) } catch (_: Exception) {}
+                builder.addDisallowedApplication(pkg)
             }
         }
     }

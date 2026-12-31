@@ -455,7 +455,13 @@ public partial class MainWindow : Window
         };
         PowerGlowRing.Fill = GetFrozenBrush(ringFill);
         PowerGlowRing.Stroke = GetFrozenBrush(ringStroke);
-        TxtSimplePowerLabel.Text = label;
+        BtnSimplePower.Foreground = GetFrozenBrush(state == "off" ? "#92C9FF" : ringStroke);
+        TxtSimplePowerLabel.Text = state switch
+        {
+            "on" or "backup" => "Отключить",
+            "off" => "Включить",
+            _ => label
+        };
         TxtSimpleHeadline.Text = headline;
         TxtSimpleSubline.Text = subline;
     }
@@ -478,7 +484,7 @@ public partial class MainWindow : Window
         else if (ok > 0)
         {
             dot.Fill = GetFrozenBrush(245, 158, 11);
-            txt.Text = $"Частично ({ok}/{total})";
+            txt.Text = $"{ok} из {total}";
             txt.Foreground = GetFrozenBrush(252, 211, 77);
         }
         else
@@ -510,6 +516,10 @@ public partial class MainWindow : Window
         var psiphonOn = PsiphonService.IsRunning;
         var geoRegionOn = KickGeoBypassService.IsRunning && KickGeoBypassService.HasNonRuEgress;
 
+        OverviewDpi.Text = zapretOn ? "Включён" : "Выключен";
+        OverviewGeo.Text = geoRegionOn || psiphonOn ? "Активна" :
+            KickGeoBypassService.IsRunning ? "По запросу" : "Выключена";
+        OverviewGame.Text = GameTunnelService.IsRunning ? "Запущен" : "Выключен";
         if (geoRegionOn)
         {
             var loc = KickGeoBypassService.EgressLocation;
@@ -533,15 +543,15 @@ public partial class MainWindow : Window
         {
             var kickNote = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
                 ? FormatSimpleGeoSubline(KickGeoBypassService.EgressLocation)
-                : "Видео 4K, стримы, игры и защищённый DNS активны";
-            SetSimplePowerVisual("on", "РАБОТАЕТ", "Свободный интернет", kickNote);
-            BtnSimpleBackup.Content = "🌍  Смена региона (Psiphon)";
+                : "Автоматический режим";
+            SetSimplePowerVisual("on", "РАБОТАЕТ", "Подключено", kickNote);
+            BtnSimpleBackup.Content = "Смена региона";
             UpdateTrayColor(ActiveMode.ZapretOnly, "ZapretHub: Активен");
         }
         else
         {
-            SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Защита выключена", "Одна кнопка — настроится всё для игр, видео и стримов");
-            BtnSimpleBackup.Content = "🌍  Смена региона (Psiphon)";
+            SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Не подключено", "Автоматический режим");
+            BtnSimpleBackup.Content = "Смена региона";
             UpdateTrayColor(ActiveMode.Off, "ZapretHub: Выключено");
         }
 
@@ -558,8 +568,8 @@ public partial class MainWindow : Window
             var kickTag = KickGeoBypassService.IsRunning && !string.IsNullOrEmpty(KickGeoBypassService.EgressLocation)
                 ? $" • Geo: {KickGeoBypassService.EgressLocation}"
                 : "";
-            TxtSimpleFooter.Text = (mOk == mTot && gOk == gTot && sOk == sTot)
-                ? $"Всё работает{kickTag} • обновлено в {DateTime.Now:HH:mm}"
+            TxtSimpleFooter.Text = (mTot > 0 && gTot > 0 && sTot > 0 && mOk == mTot && gOk == gTot && sOk == sTot)
+                ? $"Проверки пройдены{kickTag} • обновлено в {DateTime.Now:HH:mm}"
                 : $"Проверено в {DateTime.Now:HH:mm}{kickTag} • видео {mOk}/{mTot}, игры {gOk}/{gTot}, сайты {sOk}/{sTot}";
             _ = ScanGamesForSimpleBannerAsync();
             if (zapretOn && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning && !psiphonOn && !torOn &&
@@ -683,7 +693,7 @@ public partial class MainWindow : Window
             BtnSimpleFix.IsEnabled = false;
             try
             {
-                SetSimplePowerVisual("busy", "НАСТРОЙКА...", "Настраиваю всё само...", "DNS, стримы, игры и обход (пару секунд)");
+                SetSimplePowerVisual("busy", "НАСТРОЙКА...", "Настраиваю подключение…", "DNS, стримы, игры и обход (пару секунд)");
                 var prog = new Progress<string>(msg => TxtSimpleFooter.Text = msg);
                 var (profileChanged, _) = await RescueCascadeService.EnsureGoldenProfileAsync(_settings.ZapretDir, prog);
                 if (profileChanged ||
@@ -747,7 +757,7 @@ public partial class MainWindow : Window
                 PsiphonService.Stop();
                 if (zapretOn) await ZapretServiceManager.StopServiceAsync();
                 await RefreshSimpleAsync(runProbes: false);
-                TxtSimpleFooter.Text = "Защита выключена.";
+                TxtSimpleFooter.Text = "Не подключено.";
             }
             finally { BtnSimplePower.IsEnabled = true; }
         }
@@ -1357,6 +1367,7 @@ public partial class MainWindow : Window
     private void UpdateGameTunnelUi(string status)
     {
         var running = GameTunnelService.IsRunning;
+        OverviewGame.Text = running ? "Запущен" : "Выключен";
         if (TxtGameTunnelStatus != null)
             TxtGameTunnelStatus.Text = $"Статус: {status}";
         if (BtnAdvGameTunnel != null)
