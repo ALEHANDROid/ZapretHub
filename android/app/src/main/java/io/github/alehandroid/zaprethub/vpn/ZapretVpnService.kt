@@ -66,6 +66,7 @@ data class VpnStatusSnapshot(
     val connectedAt: Long = 0,
     val health: String = "",
     val dnsOk: Boolean? = null,
+    val httpsOk: Boolean? = null,
     val whitelistWarning: Boolean = false
 )
 
@@ -79,6 +80,7 @@ class ZapretVpnService : VpnService() {
     private var healthJob: Job? = null
     private var handoffJob: Job? = null
     @Volatile private var destroyed = false
+    @Volatile private var stopRequested = false
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var ciadpiProcess: Process? = null
@@ -98,7 +100,7 @@ class ZapretVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
-            enqueue { stopVpnInternal() }
+            requestStop()
             return START_NOT_STICKY
         }
         try {
@@ -110,7 +112,7 @@ class ZapretVpnService : VpnService() {
             return START_NOT_STICKY
         }
         commands.execute {
-            if (destroyed) return@execute
+            if (destroyed || stopRequested) return@execute
             if (tunInterface != null) {
                 if (action != ACTION_RESTART) return@execute
                 stopVpnInternal(keepService = true)
@@ -120,7 +122,11 @@ class ZapretVpnService : VpnService() {
         return START_STICKY
     }
 
-    override fun onRevoke() {
+    override fun onRevoke() = requestStop()
+
+    private fun requestStop() {
+        stopRequested = true
+        updateStatus(VpnRunState.STOPPING, "Завершаю подключение…", prefs.bypassMode, false, "")
         enqueue { stopVpnInternal() }
     }
 
@@ -133,7 +139,7 @@ class ZapretVpnService : VpnService() {
     }
 
     private fun startVpnInternal(allowRollback: Boolean = true) {
-        if (destroyed) return
+        if (destroyed || stopRequested) return
         val mode = prefs.bypassMode
         val tuning = prefs.tuning()
         report.record("start ${mode.id}")
@@ -338,7 +344,7 @@ class ZapretVpnService : VpnService() {
             )
             dohResolver = liveResolver
 
-            if (destroyed) return
+            if (destroyed || stopRequested) return
             report.record("local SOCKS5")
             val mux = LocalSocksDnsMux(
                 listenPort = BypassConfig.LOCAL_SOCKS_MUX_PORT,
@@ -379,7 +385,7 @@ class ZapretVpnService : VpnService() {
                 applyExclusions(builder, pm)
             }
 
-            if (destroyed) return
+            if (destroyed || stopRequested) return
             report.record("VPN permission / TUN")
             val tun = builder.establish()
                 ?: throw IllegalStateException("Система отклонила создание VPN-интерфейса (выдайте разрешение VPN).")
@@ -390,7 +396,13 @@ class ZapretVpnService : VpnService() {
 
             report.record("native bridge")
             val started = try {
-                TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
+                val accepted = TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
+                if (accepted) {
+                    // Verify the worker survived initialization before reporting a connected VPN.
+                    Thread.sleep(500)
+                    check(TProxyService.TProxyIsRunning()) { "Модуль VPN завершился при запуске" }
+                }
+                accepted
             } catch (e: LinkageError) {
                 report.record("JNI", e)
                 throw IllegalStateException("Не удалось загрузить VPN-модуль для ${Build.SUPPORTED_ABIS.firstOrNull()}", e)
@@ -399,6 +411,7 @@ class ZapretVpnService : VpnService() {
                 throw IllegalStateException("Не удалось запустить hev-socks5-tunnel.")
             }
 
+            if (stopRequested || destroyed) return
             registerNetworkHandoffCallback()
             val liveSocks = if (udpUpstreamPort > 0) udpUpstreamPort else tcpUpstreamPort
             updateStatus(VpnRunState.RUNNING, detail, mode, smartDnsOn, activeEngine, liveSocks)
@@ -407,25 +420,28 @@ class ZapretVpnService : VpnService() {
             report.record("TUN started")
             val session = _status.value
             healthJob = serviceScope.launch {
-                delay(500)
+                delay(1500)
                 if (!TProxyService.TProxyIsRunning()) {
                     enqueue {
                         if (_status.value === session) {
                             report.record("native bridge exited")
                             cleanupSync()
                             updateStatus(VpnRunState.ERROR, "Модуль VPN завершился после запуска", mode, false, "")
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            requestTileRefresh()
                             stopSelf()
                         }
                     }
                     return@launch
                 }
                 val result = ConnectionHealth.check(liveResolver)
-                if (_status.compareAndSet(session, session.copy(health = result.summary, dnsOk = result.dns))) {
+                if (_status.compareAndSet(session, session.copy(health = result.summary, dnsOk = result.dns, httpsOk = result.https))) {
                     report.record(result.summary)
                     if (result.verified) prefs.rememberWorking(mode, tuning)
                 }
             }
         } catch (e: Exception) {
+            if (stopRequested || destroyed) return
             report.record("startup failed", e)
             val msg = e.message ?: "Не удалось запустить VPN"
             val isWhitelist = msg.contains("белый список", ignoreCase = true) ||
@@ -452,7 +468,10 @@ class ZapretVpnService : VpnService() {
         val selected = prefs.dpiPreset
         val effective = if (selected == DpiPreset.AUTO_TUNE) {
             updateStatus(VpnRunState.STARTING, "Автоподбор стратегии ciadpi (16+ КБ)...", mode, false, "")
-            val res = CiadpiAutoTuner.findBestPreset(ciadpiBin, cacheDir)
+            val res = CiadpiAutoTuner.findBestPreset(ciadpiBin, cacheDir) { step ->
+                if (stopRequested || destroyed) throw java.util.concurrent.CancellationException()
+                updateStatus(VpnRunState.STARTING, step, mode, false, "")
+            }
             if (res.passedAll) {
                 prefs.lastBestDpiPreset = res.bestPreset.id
                 res.bestPreset
@@ -678,7 +697,7 @@ class ZapretVpnService : VpnService() {
 
     private fun waitForLocalPort(port: Int, proc: Process, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        while (!stopRequested && !destroyed && System.currentTimeMillis() < deadline) {
             if (!proc.isAlive) return false
             try {
                 Socket().use { s ->
@@ -741,6 +760,8 @@ class ZapretVpnService : VpnService() {
         cleanupSync()
         updateStatus(VpnRunState.IDLE, "Защита выключена", prefs.bypassMode, false, "")
         if (!keepService) {
+            report.record("VPN stopped")
+            stopRequested = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

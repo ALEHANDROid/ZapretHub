@@ -33,6 +33,9 @@ import io.github.alehandroid.zaprethub.vpn.VpnRunState
 import io.github.alehandroid.zaprethub.vpn.VpnStatusSnapshot
 import io.github.alehandroid.zaprethub.vpn.ZapretVpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -77,6 +80,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, AppSelectorActivity::class.java))
         }
         binding.switchSmartDns.setOnCheckedChangeListener { _, checked ->
+            if (prefs.smartDnsEnabled == checked) return@setOnCheckedChangeListener
             prefs.smartDnsEnabled = checked
             if (ZapretVpnService.status.value.state == VpnRunState.RUNNING) {
                 val restart = Intent(this, ZapretVpnService::class.java).apply {
@@ -108,8 +112,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         requestNotificationsIfNeeded()
-        refreshInstalledGames()
-        updateDnsSubtitle()
         observeVpnStatus()
         checkUpdatesInBackground()
     }
@@ -124,36 +126,32 @@ class MainActivity : AppCompatActivity() {
     private fun observeVpnStatus() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    var previous = 0L
-                    var time = 0L
-                    var session = 0L
-                    while (true) {
-                        val snap = ZapretVpnService.status.value
-                        binding.txtMetrics.visibility = if (snap.connectedAt > 0) View.VISIBLE else View.GONE
-                        if (snap.connectedAt > 0) {
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            val bytes = ZapretVpnService.transferredBytes()
-                            val rate = if (session == snap.connectedAt && now > time)
-                                (bytes - previous).coerceAtLeast(0) * 1000 / (now - time) / 1024 else 0
-                            val elapsed = android.text.format.DateUtils.formatElapsedTime((now - snap.connectedAt) / 1000)
-                            binding.txtMetrics.text = "$elapsed   •   $rate КБ/с\n" +
-                                snap.health.ifEmpty { "Проверка DNS и HTTPS…" }
-                            session = snap.connectedAt
-                            previous = bytes
-                            time = now
-                        }
-                        kotlinx.coroutines.delay(1000)
-                    }
-                }
-                ZapretVpnService.status.collect { snap ->
+                ZapretVpnService.status.collectLatest { snap ->
                     renderStatus(snap)
+                    binding.txtMetrics.visibility = if (snap.connectedAt > 0) View.VISIBLE else View.GONE
+                    if (snap.connectedAt == 0L) return@collectLatest
+                    var bytes = ZapretVpnService.transferredBytes()
+                    var time = android.os.SystemClock.elapsedRealtime()
+                    var rate = "—"
+                    while (true) {
+                        val elapsed = android.text.format.DateUtils.formatElapsedTime((time - snap.connectedAt) / 1000)
+                        binding.txtMetrics.text = "$elapsed   •   $rate\n" +
+                            snap.health.ifEmpty { "Проверка DNS и HTTPS…" }
+                        kotlinx.coroutines.delay(1000)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val total = ZapretVpnService.transferredBytes()
+                        rate = formatRate(total - bytes, now - time)
+                        bytes = total
+                        time = now
+                    }
                 }
             }
         }
     }
 
     private fun renderStatus(snap: VpnStatusSnapshot) {
+        binding.btnPower.isEnabled = snap.state != VpnRunState.STOPPING
+        binding.switchSmartDns.isEnabled = snap.state != VpnRunState.STARTING && snap.state != VpnRunState.STOPPING
         val ringBg = (binding.powerRing.background?.mutate() as? GradientDrawable)
         binding.whitelistBanner.visibility = if (snap.whitelistWarning) View.VISIBLE else View.GONE
 
@@ -165,7 +163,8 @@ class MainActivity : AppCompatActivity() {
                 binding.btnPower.text = "⏻\nОтключить"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF0F2E24.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFF10B981.toInt())
-                binding.txtHeadline.text = "VPN подключён"
+                binding.txtHeadline.text = if (snap.dnsOk == false || snap.httpsOk == false)
+                    "VPN включён · проверьте сеть" else "VPN подключён"
                 binding.txtSubline.text = snap.detail.ifBlank { "Обход активен" }
 
                 val engineLabel = snap.activeEngine.ifBlank { "Активен" }
@@ -185,13 +184,13 @@ class MainActivity : AppCompatActivity() {
                     false -> "Сбой"
                     null -> "Проверка"
                 })
-                binding.txtFooter.text = "Подключено • ${snap.detail}"
+                binding.txtFooter.text = snap.health.ifEmpty { "Проверяю подключение…" }
             }
             VpnRunState.STARTING, VpnRunState.STOPPING -> {
                 ringBg?.setColor(0xFF33260F.toInt())
                 ringBg?.setStroke(dp(3), 0xFFF59E0B.toInt())
                 binding.powerRing.background = ringBg
-                binding.btnPower.text = if (snap.state == VpnRunState.STARTING) "⏻\nЗАПУСК..." else "⏻\nСТОП..."
+                binding.btnPower.text = if (snap.state == VpnRunState.STARTING) "Отменить" else "Остановка…"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF282012.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFFF59E0B.toInt())
                 binding.txtHeadline.text = if (snap.state == VpnRunState.STARTING) "Подключение..." else "Остановка..."
@@ -202,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                 ringBg?.setColor(0xFF2B141B.toInt())
                 ringBg?.setStroke(dp(3), 0xFFF43F5E.toInt())
                 binding.powerRing.background = ringBg
-                binding.btnPower.text = "⏻\nВключить"
+                binding.btnPower.text = "Повторить"
                 binding.btnPower.backgroundTintList = ColorStateList.valueOf(0xFF1B2538.toInt())
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFFF43F5E.toInt())
                 binding.txtHeadline.text = if (snap.whitelistWarning) "Жёсткий белый список" else "Ошибка запуска"
@@ -222,6 +221,7 @@ class MainActivity : AppCompatActivity() {
                 binding.btnPower.strokeColor = ColorStateList.valueOf(0xFF475569.toInt())
                 binding.txtHeadline.text = "Не подключено"
                 binding.txtSubline.text = modeHint(prefs.bypassMode)
+                binding.txtFooter.text = "Готово к подключению"
                 setDot(binding.dotMedia, binding.txtMediaStatus, null, "Выкл.")
                 setDot(binding.dotGames, binding.txtGamesStatus, null, "Готово")
                 setDot(binding.dotDns, binding.txtDnsStatus, null, "Не пров.")
@@ -230,8 +230,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun modeHint(mode: BypassMode): String = when (mode) {
-        BypassMode.AUTO_WHITELIST_CASCADE -> "Автокаскад: DPI + все игры SmartDNS → WARP h2 → sing-box"
-        BypassMode.DPI_AND_ALL_SMARTDNS -> "DPI (ciadpi) + универсальный SmartDNS для всех игр"
+        BypassMode.AUTO_WHITELIST_CASCADE -> "Автоматический выбор подключения"
+        BypassMode.DPI_AND_ALL_SMARTDNS -> "DPI и SmartDNS"
         BypassMode.SMARTDNS_ONLY -> "Только SmartDNS (минимальный расход батареи)"
         BypassMode.WARP_MASQUE_H2 -> "Встроенный WARP MASQUE h2 (полный TCP+UDP)"
         BypassMode.CUSTOM_SINGBOX -> "Анти-БС: пользовательский профиль sing-box"
@@ -266,11 +266,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val prepare = VpnService.prepare(this)
-        if (prepare != null) {
-            vpnPermissionLauncher.launch(prepare)
-        } else {
-            startVpnService()
+        try {
+            val prepare = VpnService.prepare(this)
+            if (prepare != null) vpnPermissionLauncher.launch(prepare) else startVpnService()
+        } catch (e: RuntimeException) {
+            io.github.alehandroid.zaprethub.vpn.StartupReport(this).record("VPN permission unavailable", e)
+            binding.txtFooter.text = "Не удалось запросить доступ к VPN. Проверьте настройки Android."
         }
     }
 
@@ -324,50 +325,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun runMultiLayerNetworkProbe() {
         binding.btnProbeAll.isEnabled = false
-        binding.txtProbeResult.text = "Проверяю Xbox-DNS, Comss.one, Cloudflare и игровые серверы..."
+        binding.txtProbeResult.text = "Проверяю DNS-серверы…"
         lifecycleScope.launch {
-            val (anyOk, summary, whitelistLikely) = withContext(Dispatchers.IO) {
+            try {
                 val resolver = SmartDohResolver(
                     protectSocket = { true },
                     smartDnsEnabled = { true },
                     smartDnsScope = { prefs.smartDnsScope },
-                    defaultProvider = { prefs.defaultDoh },
-                    customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
+                    defaultProvider = { prefs.defaultDoh }
                 )
-                val xboxBs = resolver.probeIpv4("gamea.brawlstarsgame.com", DohProvider.XBOX_DNS)
-                val comssRiot = resolver.probeIpv4("auth.riotgames.com", DohProvider.COMSS_DNS)
-                val cfEpic = resolver.probeIpv4("api.epicgames.dev", DohProvider.CLOUDFLARE)
-                val xboxWb = resolver.probeIpv4("prod-network-api.wbagora.com", DohProvider.XBOX_DNS)
-
-                val okXbox = xboxBs.isNotEmpty() || xboxWb.isNotEmpty()
-                val okComss = comssRiot.isNotEmpty()
-                val okCf = cfEpic.isNotEmpty()
-                val any = okXbox || okComss || okCf
-
-                val text = if (!any) {
-                    "Ни Xbox-DNS, ни Comss.one, ни Cloudflare DoH недоступны! Похоже на жёсткий белый список оператора — добавьте VLESS/Reality (RU-SNI/CDN) в Настройках."
-                } else {
-                    buildString {
-                        append("Xbox-DNS: ").append(if (okXbox) "OK (${xboxBs.firstOrNull() ?: xboxWb.firstOrNull()})" else "недост.")
-                        append(" • Comss: ").append(if (okComss) "OK (${comssRiot.firstOrNull()})" else "недост.")
-                        append(" • CF: ").append(if (okCf) "OK (${cfEpic.firstOrNull()})" else "недост.")
-                        if (!okXbox && !okComss && okCf) {
-                            append("\nSmartDNS ограничен — включите WARP MASQUE h2 или sing-box.")
-                        }
+                val checks = listOf("Xbox-DNS" to DohProvider.XBOX_DNS, "Comss" to DohProvider.COMSS_DNS,
+                    "Cloudflare" to DohProvider.CLOUDFLARE).map { (label, provider) ->
+                    async(Dispatchers.IO) {
+                        val ok = runCatching { resolver.isReachable(provider) }.getOrDefault(false)
+                        label to ok
                     }
+                }.awaitAll()
+                val summary = checks.joinToString("   •   ") { (name, ok) ->
+                    "$name " + if (ok) "✓" else "—"
                 }
-                Triple(any, text, !any)
+                binding.txtProbeResult.text = if (checks.any { it.second }) summary
+                    else "DNS-серверы не ответили. Проверьте подключение и повторите проверку."
+            } finally {
+                binding.btnProbeAll.isEnabled = true
             }
-            binding.txtProbeResult.text = summary
-            binding.whitelistBanner.visibility = if (whitelistLikely) View.VISIBLE else View.GONE
-            if (whitelistLikely) binding.txtWhitelistBanner.text = summary
-            setDot(
-                binding.dotDns,
-                binding.txtDnsStatus,
-                anyOk,
-                if (anyOk) "DoH OK" else "Блок/БС"
-            )
-            binding.btnProbeAll.isEnabled = true
         }
     }
 

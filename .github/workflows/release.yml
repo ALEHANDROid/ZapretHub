@@ -197,12 +197,12 @@ jobs:
       - name: Run unit tests
         run: gradle -p android testDebugUnitTest --no-daemon
 
-      - name: Decode release keystore (optional)
+      - name: Prepare Android release signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [[ -z "$KEYSTORE_B64" ]]; then exit 0; fi
+          test -n "$KEYSTORE_B64" || { echo "::error::Missing release keystore"; exit 1; }
           umask 077
           python3 - <<'PY'
           import base64, binascii, os, pathlib, re
@@ -222,10 +222,10 @@ jobs:
 
       - name: Build Release APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.NDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
           BUILD_TOOLS_VERSION: ${{ steps.detect-tools.outputs.BUILD_TOOLS_VERSION }}
         run: |
           set -euo pipefail
@@ -245,12 +245,21 @@ jobs:
               exit 1
             fi
 
-            "$tools/apksigner" verify "$src"
+            "$tools/apksigner" verify --print-certs "$src" > signer.txt
+            actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' signer.txt)
+            if [[ ! "$actual" =~ ^[0-9a-f]{64}$ || "$actual" != "$EXPECTED_CERT" ]]; then
+              echo "::error::Unexpected signing certificate for $abi"
+              exit 1
+            fi
+            "$tools/aapt" dump badging "$src" > metadata.txt
+            grep -F "package: name='io.github.alehandroid.zaprethub'" metadata.txt
+            grep -F "versionName='${RELEASE_TAG#v}'" metadata.txt
+            echo "Verified $abi signer SHA-256: $actual"
             cp "$src" "android_out/$out"
             (cd android_out && sha256sum "$out" > "$out.sha256")
           done
 
-          printf 'commit=%s\nkeystore_configured=%s\n' "$(git rev-parse HEAD)" "${HAS_RELEASE_KEYSTORE:-false}" > android_out/build.txt
+          printf 'commit=%s\ncertificate_sha256=%s\n' "$(git rev-parse HEAD)" "$actual" > android_out/build.txt
 
       - name: Remove signing material
         if: always()
@@ -295,7 +304,11 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ZapretHub ${{ needs.build-windows.outputs.version }} · Windows + Android
           body: |
-            Обе платформы собраны из одного коммита. Контрольные суммы SHA-256 приложены к файлам выпуска.
+            Android теперь проверяет запуск VPN перед показом подключения и отображает результаты проверки DNS и HTTPS. В Windows исправлено накопление объектов синхронизации при отмене операций и обработка настроек и URL.
+
+            **Переход с тестовых APK.** Начиная с 1.7.2 используется постоянная подпись. Перед удалением старой версии сохраните настройки. Если Android сообщает о несовместимой подписи, удалите старую установку и установите новый APK. Отдельную версию Debug достаточно отключить.
+
+            Отпечаток сертификата Android (SHA-256) — `${{ vars.ANDROID_CERT_SHA256 }}`. Контрольные суммы файлов приложены к выпуску.
 
             ### Скачать
 

@@ -48,10 +48,14 @@ class ZapretTileService : TileService() {
         val startIntent = Intent(this, ZapretVpnService::class.java).apply {
             action = ZapretVpnService.ACTION_START
         }
-        ContextCompat.startForegroundService(this, startIntent)
-        qsTile?.state = Tile.STATE_ACTIVE
-        qsTile?.subtitle = getString(R.string.tile_on)
-        qsTile?.updateTile()
+        try {
+            ContextCompat.startForegroundService(this, startIntent)
+            qsTile?.subtitle = "Подключение…"
+            qsTile?.updateTile()
+        } catch (e: RuntimeException) {
+            StartupReport(this).record("tile start rejected", e)
+            refreshTile()
+        }
     }
 
     // The PendingIntent overload is unavailable on API 29–33.

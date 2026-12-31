@@ -7,9 +7,9 @@ import io.github.alehandroid.zaprethub.BuildConfig
 internal class StartupReport(context: Context) {
     private val store = context.getSharedPreferences("vpn_events", Context.MODE_PRIVATE)
 
-    @Synchronized fun record(stage: String, error: Throwable? = null) {
+    fun record(stage: String, error: Throwable? = null) = synchronized(store) {
         val entry = stage + (error?.let { " / " + it.javaClass.simpleName } ?: "")
-        val events = (store.getString("events", "").orEmpty().lines() + entry).takeLast(14)
+        val events = (store.getString("events", "").orEmpty().lines().filter { it.isNotBlank() } + entry).takeLast(14)
         store.edit().putString("events", events.joinToString("\n")).apply()
     }
 

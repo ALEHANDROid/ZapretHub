@@ -179,7 +179,7 @@
           <CheckBox x:Name="ChkAutostart" Content="Автозапуск с Windows" Margin="0,0,0,8" Click="ChkAutostart_Click"/>
           <Button x:Name="BtnAdvInstallPc" Style="{StaticResource SecondaryBtn}" Content="⬇ Установить на ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Click="BtnInstallPc_Click"/>
           <Button x:Name="BtnAdvUninstallPc" Style="{StaticResource SecondaryBtn}" Content="🗑 Удалить с ПК" Padding="10,5" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed" Click="BtnUninstallPc_Click"/>
-          <TextBlock x:Name="TxtSidebarFoot" Text="v1.7.1 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+          <TextBlock x:Name="TxtSidebarFoot" Text="v1.7.2 • .NET 10 WPF" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
         </StackPanel>
 
         <StackPanel Margin="0,4,0,0">

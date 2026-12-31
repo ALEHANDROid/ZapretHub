@@ -48,7 +48,20 @@ class StartupTest {
                             }
                         }
                         assertTrue(status.detail, status.state == VpnRunState.RUNNING)
-                        delay(1500)
+                        delay(1700)
+                        assertTrue(TProxyService.TProxyIsRunning())
+                        scenario.recreate()
+                        scenario.onActivity { activity ->
+                            assertTrue(activity.findViewById<android.view.View>(R.id.txtMetrics).isShown)
+                        }
+                        context.startService(command.setAction(ZapretVpnService.ACTION_RESTART))
+                        val restarted = withTimeout(15000) {
+                            ZapretVpnService.status.first {
+                                (it.state == VpnRunState.RUNNING && it.connectedAt > status.connectedAt) ||
+                                    it.state == VpnRunState.ERROR
+                            }
+                        }
+                        assertTrue(restarted.detail, restarted.state == VpnRunState.RUNNING)
                         assertTrue(TProxyService.TProxyIsRunning())
                     }
                 } finally {
