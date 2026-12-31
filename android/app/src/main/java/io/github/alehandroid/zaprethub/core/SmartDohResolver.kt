@@ -409,7 +409,7 @@ class SmartDohResolver(
         return out
     }
 
-    internal fun buildIpv4Query(domain: String): ByteArray {
+    private fun buildIpv4Query(domain: String): ByteArray {
         val out = ByteArrayOutputStream()
         val tx = ByteArray(2)
         random.nextBytes(tx)
@@ -424,7 +424,7 @@ class SmartDohResolver(
         return out.toByteArray()
     }
 
-    internal fun parseIpv4Answers(buf: ByteArray, expectedTxId: Int): List<String> {
+    private fun parseIpv4Answers(buf: ByteArray, expectedTxId: Int): List<String> {
         val res = mutableListOf<String>()
         if (buf.size < 12) return res
         val tx = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)

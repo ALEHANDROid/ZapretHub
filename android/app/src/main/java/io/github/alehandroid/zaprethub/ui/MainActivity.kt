@@ -26,7 +26,6 @@ import io.github.alehandroid.zaprethub.core.AppUpdateChecker
 import io.github.alehandroid.zaprethub.core.BypassConfig
 import io.github.alehandroid.zaprethub.core.BypassMode
 import io.github.alehandroid.zaprethub.core.DohProvider
-import io.github.alehandroid.zaprethub.core.NetworkDiagnostics
 import io.github.alehandroid.zaprethub.core.SmartDnsScope
 import io.github.alehandroid.zaprethub.core.SmartDohResolver
 import io.github.alehandroid.zaprethub.databinding.ActivityMainBinding
@@ -285,47 +284,48 @@ class MainActivity : AppCompatActivity() {
 
     private fun runMultiLayerNetworkProbe() {
         binding.btnProbeAll.isEnabled = false
-        binding.txtProbeResult.text = "Запускаю диагностику цепочки обхода..."
+        binding.txtProbeResult.text = "Проверяю Xbox-DNS, Comss.one, Cloudflare и игровые серверы..."
         lifecycleScope.launch {
-            val resolver = SmartDohResolver(
-                protectSocket = { true },
-                smartDnsEnabled = { true },
-                smartDnsScope = { prefs.smartDnsScope },
-                defaultProvider = { prefs.defaultDoh },
-                customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
-            )
-            val diagnostics = NetworkDiagnostics(protectSocket = { true }, resolver, prefs)
-            val results = diagnostics.runFullProbe()
+            val (anyOk, summary, whitelistLikely) = withContext(Dispatchers.IO) {
+                val resolver = SmartDohResolver(
+                    protectSocket = { true },
+                    smartDnsEnabled = { true },
+                    smartDnsScope = { prefs.smartDnsScope },
+                    defaultProvider = { prefs.defaultDoh },
+                    customDoh = { BypassConfig.parseCustomDoh(prefs.customDohUrl, prefs.customDohIp) }
+                )
+                val xboxBs = resolver.probeIpv4("gamea.brawlstarsgame.com", DohProvider.XBOX_DNS)
+                val comssRiot = resolver.probeIpv4("auth.riotgames.com", DohProvider.COMSS_DNS)
+                val cfEpic = resolver.probeIpv4("api.epicgames.dev", DohProvider.CLOUDFLARE)
+                val xboxWb = resolver.probeIpv4("prod-network-api.wbagora.com", DohProvider.XBOX_DNS)
 
-            val allOk = results.all { it.ok }
-            val whitelistLikely = results.any { !it.ok && it.stage.contains("DoH", ignoreCase = true) }
+                val okXbox = xboxBs.isNotEmpty() || xboxWb.isNotEmpty()
+                val okComss = comssRiot.isNotEmpty()
+                val okCf = cfEpic.isNotEmpty()
+                val any = okXbox || okComss || okCf
 
-            val summary = buildString {
-                for (r in results) {
-                    append(if (r.ok) "✅ " else "❌ ")
-                    append(r.stage)
-                    append(": ")
-                    append(r.message)
-                    if (r.detail != null) append(" (${r.detail})")
-                    append("\n")
-                }
-                if (whitelistLikely && !allOk) {
-                    append("\nПохоже на жёсткий белый список оператора — добавьте VLESS/Reality (RU-SNI/CDN) в Настройки → Анти-БС / Прокси.")
-                } else if (!allOk) {
-                    append("\nНекоторые этапы недоступны — проверьте настройки или выберите другой режим обхода.")
+                val text = if (!any) {
+                    "Ни Xbox-DNS, ни Comss.one, ни Cloudflare DoH недоступны! Похоже на жёсткий белый список оператора — добавьте VLESS/Reality (RU-SNI/CDN) в Настройках."
                 } else {
-                    append("\nВсе этапы цепочки доступны.")
+                    buildString {
+                        append("Xbox-DNS: ").append(if (okXbox) "OK (${xboxBs.firstOrNull() ?: xboxWb.firstOrNull()})" else "недост.")
+                        append(" • Comss: ").append(if (okComss) "OK (${comssRiot.firstOrNull()})" else "недост.")
+                        append(" • CF: ").append(if (okCf) "OK (${cfEpic.firstOrNull()})" else "недост.")
+                        if (!okXbox && !okComss && okCf) {
+                            append("\nSmartDNS ограничен — включите WARP MASQUE h2 или sing-box.")
+                        }
+                    }
                 }
+                Triple(any, text, !any)
             }
-
             binding.txtProbeResult.text = summary
-            binding.whitelistBanner.visibility = if (whitelistLikely && !allOk) View.VISIBLE else View.GONE
-            if (whitelistLikely && !allOk) binding.txtWhitelistBanner.text = summary
+            binding.whitelistBanner.visibility = if (whitelistLikely) View.VISIBLE else View.GONE
+            if (whitelistLikely) binding.txtWhitelistBanner.text = summary
             setDot(
                 binding.dotDns,
                 binding.txtDnsStatus,
-                allOk,
-                if (allOk) "Все этапы OK" else "Есть обрывы"
+                anyOk,
+                if (anyOk) "DoH OK" else "Блок/БС"
             )
             binding.btnProbeAll.isEnabled = true
         }

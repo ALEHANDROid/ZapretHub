@@ -1,30 +1,17 @@
-name: Joint Release (Windows + Android)
+name: Reproducible Release Build
 
 on:
   push:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version (e.g. 1.7.0)'
-        required: true
-        default: ''
 
 permissions:
   contents: write
 
-env:
-  RELEASE_VERSION: ${{ github.event.inputs.version || github.ref_name }}
-
 jobs:
-  ###############################################################################
-  # Windows — single-file exe
-  ###############################################################################
-  build-windows:
+  publish-exe:
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.set-version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,16 +21,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Determine release version
-        id: set-version
-        shell: pwsh
-        run: |
-          $ver = "${{ env.RELEASE_VERSION }}".TrimStart('v')
-          echo "version=$ver" >> $GITHUB_ENV
-          echo "version=$ver" >> $GITHUB_OUTPUT
-
       - name: Publish single-file win-x64
-        run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:Version=${{ env.RELEASE_VERSION }} -o publish_out
+        run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
 
       - name: Compute SHA-256
         shell: pwsh
@@ -52,199 +31,11 @@ jobs:
           "$hash  ZapretHub.exe" | Set-Content -Path "publish_out/ZapretHub.exe.sha256" -NoNewline -Encoding ASCII
           Write-Host "ZapretHub.exe SHA-256: $hash"
 
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zaprethub-windows
-          path: |
-            publish_out/ZapretHub.exe
-            publish_out/ZapretHub.exe.sha256
-          retention-days: 14
-
-  ###############################################################################
-  # Android — release APK (arm64-v8a split)
-  ###############################################################################
-  build-android:
-    runs-on: ubuntu-latest
-    env:
-      BYEDPI_TAG: v0.17.3
-      HEV_TAG: '2.21.0'
-      USQUE_TAG: v5.0.0
-      USQUE_ARM64_SHA256: de7de253e0446fd74e74f6b434db12e37ccbf72384e29a763921b228b81e9e9a
-      SINGBOX_TAG: v1.14.12
-      SINGBOX_VER: '1.14.12'
-      SINGBOX_ARM64_SHA256: 21ecf9dd0530d0498bd1e1d18a348754c5ee94b3cd0cb0c902b6653e97f4a070
-      SINGBOX_ARM_SHA256: 132153a16cec9e1099d726c7cc48950d1a248cfde95415a7368836f78c6950ba
-      SINGBOX_AMD64_SHA256: 13c91f222d096c40540d4d1619c814fcbae03cbc1d11a762d814a52761f19bb9
-      ANDROID_API: '29'
-      NDK_VERSION: '27.2.12479018'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Install Android API 35, Build-Tools & NDK r27
-        run: |
-          set -euo pipefail
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "${SDKMANAGER}" --licenses > /dev/null || true
-          "${SDKMANAGER}" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}"
-          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Build native libciadpi.so (hufrea/byedpi, MIT)
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch "${BYEDPI_TAG}" https://github.com/hufrea/byedpi.git /tmp/byedpi
-          TOOLCHAIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          SRCS="packets.c main.c conev.c proxy.c desync.c mpool.c extend.c"
-          CFLAGS="-D_DEFAULT_SOURCE -std=c99 -O2 -I/tmp/byedpi -Wno-unused -Wno-unused-parameter -fPIE -pie -Wl,-z,max-page-size=16384"
-
-          build_one() {
-            local abi="$1"
-            local cc="$2"
-            local out="android/app/src/main/jniLibs/${abi}"
-            mkdir -p "${out}"
-            pushd /tmp/byedpi > /dev/null
-            "${TOOLCHAIN}/${cc}" ${CFLAGS} ${SRCS} -o "${GITHUB_WORKSPACE}/${out}/libciadpi.so"
-            "${TOOLCHAIN}/llvm-strip" "${GITHUB_WORKSPACE}/${out}/libciadpi.so"
-            popd > /dev/null
-            ls -lh "${out}/libciadpi.so"
-          }
-
-          build_one "arm64-v8a" "aarch64-linux-android${ANDROID_API}-clang"
-          build_one "armeabi-v7a" "armv7a-linux-androideabi${ANDROID_API}-clang"
-          build_one "x86_64" "x86_64-linux-android${ANDROID_API}-clang"
-
-      - name: Build native libhev-socks5-tunnel.so (heiher/hev-socks5-tunnel, MIT)
-        run: |
-          set -euo pipefail
-          git clone --recursive --depth 1 --branch "${HEV_TAG}" https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
-          "${NDK_HOME}/ndk-build" -C /tmp/hev -j"$(nproc)" \
-            APP_ABI="arm64-v8a armeabi-v7a x86_64" \
-            APP_PLATFORM="android-${ANDROID_API}" \
-            NDK_PROJECT_PATH=/tmp/hev \
-            APP_BUILD_SCRIPT=/tmp/hev/Android.mk \
-            NDK_APPLICATION_MK=/tmp/hev/Application.mk
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            mkdir -p "android/app/src/main/jniLibs/${abi}"
-            cp "/tmp/hev/libs/${abi}/libhev-socks5-tunnel.so" "android/app/src/main/jniLibs/${abi}/libhev-socks5-tunnel.so"
-            ls -lh "android/app/src/main/jniLibs/${abi}/libhev-socks5-tunnel.so"
-          done
-
-      - name: Fetch verified libusque.so (Diniboy1123/usque, MIT, arm64-v8a)
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/usque_dl /tmp/usque_ext "android/app/src/main/jniLibs/arm64-v8a"
-          curl -fsSL -o /tmp/usque_dl/usque.zip \
-            "https://github.com/Diniboy1123/usque/releases/download/${USQUE_TAG}/usque_${USQUE_TAG#v}_android_arm64.zip"
-          echo "${USQUE_ARM64_SHA256}  /tmp/usque_dl/usque.zip" | sha256sum -c -
-          unzip -q -o /tmp/usque_dl/usque.zip -d /tmp/usque_ext
-          USQUE_BIN="$(find /tmp/usque_ext -type f -name 'usque' | head -n 1)"
-          test -n "${USQUE_BIN}"
-          cp "${USQUE_BIN}" "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
-          chmod 755 "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
-          ls -lh "android/app/src/main/jniLibs/arm64-v8a/libusque.so"
-
-      - name: Fetch verified libsingbox.so (SagerNet/sing-box, GPLv3)
-        run: |
-          set -euo pipefail
-          fetch_sb() {
-            local arch="$1"
-            local abi="$2"
-            local sha="$3"
-            local dl="/tmp/sb_${arch}.tar.gz"
-            local ext="/tmp/sb_${arch}"
-            rm -rf "${ext}" && mkdir -p "${ext}" "android/app/src/main/jniLibs/${abi}"
-            curl -fsSL -o "${dl}" \
-              "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_TAG}/sing-box-${SINGBOX_VER}-android-${arch}.tar.gz"
-            echo "${sha}  ${dl}" | sha256sum -c -
-            tar -xzf "${dl}" -C "${ext}"
-            local sb_bin
-            sb_bin="$(find "${ext}" -type f -name 'sing-box' | head -n 1)"
-            test -n "${sb_bin}"
-            cp "${sb_bin}" "android/app/src/main/jniLibs/${abi}/libsingbox.so"
-            chmod 755 "android/app/src/main/jniLibs/${abi}/libsingbox.so"
-            ls -lh "android/app/src/main/jniLibs/${abi}/libsingbox.so"
-          }
-
-          fetch_sb "arm64" "arm64-v8a" "${SINGBOX_ARM64_SHA256}"
-          fetch_sb "arm" "armeabi-v7a" "${SINGBOX_ARM_SHA256}"
-          fetch_sb "amd64" "x86_64" "${SINGBOX_AMD64_SHA256}"
-
-      - name: Setup Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Decode optional release keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          echo "${KEYSTORE_B64}" | base64 -d > /tmp/zaprethub-release.jks
-          echo "ANDROID_KEYSTORE_PATH=/tmp/zaprethub-release.jks" >> "$GITHUB_ENV"
-          echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
-
-      - name: Build Release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_VERSION_NAME: ${{ env.RELEASE_VERSION }}
-        run: |
-          set -euo pipefail
-          gradle -p android assembleRelease --no-daemon --stacktrace
-          mkdir -p android_out
-          APK_SRC="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          test -n "${APK_SRC}"
-          cp "${APK_SRC}" android_out/ZapretHub-Android.apk
-          cd android_out
-          sha256sum ZapretHub-Android.apk > ZapretHub-Android.apk.sha256
-          cat ZapretHub-Android.apk.sha256
-          ls -lh ZapretHub-Android.apk
-
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zaprethub-android
-          path: |
-            android_out/ZapretHub-Android.apk
-            android_out/ZapretHub-Android.apk.sha256
-          retention-days: 14
-
-  ###############################################################################
-  # Single GitHub Release with both Windows + Android artifacts
-  ###############################################################################
-  create-release:
-    runs-on: ubuntu-latest
-    needs: [build-windows, build-android]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release_artifacts
-
-      - name: List downloaded artifacts
-        run: find release_artifacts -type f -exec ls -lh {} \;
-
-      - name: Create GitHub Release (Windows + Android)
+      - name: Upload transparent exe build to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ZapretHub ${{ env.RELEASE_VERSION }}
           files: |
-            release_artifacts/zaprethub-windows/ZapretHub.exe
-            release_artifacts/zaprethub-windows/ZapretHub.exe.sha256
-            release_artifacts/zaprethub-android/ZapretHub-Android.apk
-            release_artifacts/zaprethub-android/ZapretHub-Android.apk.sha256
-          generate_release_notes: true
-          make_latest: true
+            publish_out/ZapretHub.exe
+            publish_out/ZapretHub.exe.sha256
+          generate_release_notes: false
