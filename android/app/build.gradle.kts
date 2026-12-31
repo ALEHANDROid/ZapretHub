@@ -11,11 +11,16 @@ android {
         applicationId = "io.github.alehandroid.zaprethub"
         minSdk = 29
         targetSdk = 35
-        versionCode = 110
-        versionName = "1.1.0"
+        versionCode = 120
+        versionName = "1.2.0"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -64,7 +69,7 @@ android {
 
     packaging {
         jniLibs {
-            // Required so Android 10+ extracts libciadpi.so into nativeLibraryDir with exec permission
+            // Required so Android 10+ extracts native CLI binaries into nativeLibraryDir with exec permission
             useLegacyPackaging = true
         }
     }

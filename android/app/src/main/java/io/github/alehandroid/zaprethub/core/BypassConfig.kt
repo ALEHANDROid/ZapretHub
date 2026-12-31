@@ -9,15 +9,15 @@ data class GeoGameProfile(
 )
 
 enum class BypassMode(val id: String) {
-    /** Automatically selects best working engine: DPI+SmartDNS -> WARP MASQUE h2 -> Custom sing-box (Anti-Whitelist). */
+    /** Smart cascade: DPI+SmartDNS -> WARP MASQUE (h2/h3) -> sing-box multi-node urltest. */
     AUTO_WHITELIST_CASCADE("auto_cascade"),
     /** ciadpi DPI desync + Universal SmartDNS (all non-RU domains via Xbox-DNS / Comss / Custom DoH). */
     DPI_AND_ALL_SMARTDNS("full_auto"),
     /** Pure Universal SmartDNS (lowest battery usage, native ping for DNS-bypassable games). */
     SMARTDNS_ONLY("supercell_dns_only"),
-    /** Built-in Cloudflare WARP MASQUE HTTP/2 (usque, full TCP+UDP non-RU IP for IP-blocked games). */
+    /** Built-in Cloudflare WARP MASQUE (usque, full TCP+UDP non-RU IP for IP-blocked games). */
     WARP_MASQUE_H2("warp_masque_h2"),
-    /** User-imported VLESS/Reality/WS/gRPC/Trojan/SS/SOCKS5/HTTP via sing-box (for strict carrier whitelists). */
+    /** User-imported sing-box nodes/subscriptions (VLESS/Reality/WS/gRPC/Hysteria2/TUIC/Trojan/SS). */
     CUSTOM_SINGBOX("custom_singbox"),
     /** DPI desync only (YouTube / Discord / Twitch without SmartDNS). */
     DPI_ONLY("dpi_only");
@@ -40,6 +40,17 @@ enum class SmartDnsScope(val id: String) {
     }
 }
 
+enum class UsqueTransport(val id: String, val displayName: String) {
+    AUTO_H2_THEN_H3("auto_h2_h3", "Авто (HTTP/2 → HTTP/3)"),
+    HTTP2_ONLY("h2", "Только HTTP/2 (TCP, против блока QUIC)"),
+    HTTP3_ONLY("h3", "Только HTTP/3 (QUIC/UDP, мин. задержка)");
+
+    companion object {
+        fun fromId(id: String?): UsqueTransport =
+            entries.firstOrNull { it.id == id } ?: AUTO_H2_THEN_H3
+    }
+}
+
 enum class RoutingMode(val id: String) {
     ALL_EXCEPT_EXCLUDED("all_except_excluded"),
     SELECTED_ONLY("selected_only");
@@ -50,23 +61,49 @@ enum class RoutingMode(val id: String) {
     }
 }
 
-enum class DpiPreset(val id: String, val args: List<String>) {
+enum class DpiPreset(val id: String, val displayName: String, val args: List<String>) {
+    AUTO_TUNE(
+        "auto_tune",
+        "Автоподбор (тест 16+ КБ под оператора)",
+        listOf("--disorder", "1", "--tlsrec", "1+s", "--auto=torst,redirect,ssl_err", "--udp-fake", "1")
+    ),
     AUTO_BALANCED(
         "auto_balanced",
+        "Disorder + TLSrec + udp-fake",
         listOf("--disorder", "1", "--tlsrec", "1+s", "--auto=torst,redirect,ssl_err", "--udp-fake", "1")
     ),
     DISORDER_TLSREC(
         "disorder_tlsrec",
+        "Split 1 + Disorder 3+s + TLSrec",
         listOf("--split", "1", "--disorder", "3+s", "--tlsrec", "1+s", "--auto=torst,ssl_err")
     ),
     OOB_SPLIT(
         "oob_split",
+        "OOB 1+s + TLSrec",
         listOf("--oob", "1+s", "--tlsrec", "1+s", "--auto=torst,redirect,ssl_err")
+    ),
+    FAKE_TTL3_DISORDER(
+        "fake_ttl3",
+        "Fake -1 (TTL 3) + Disorder + TLSrec",
+        listOf("--fake", "-1", "--ttl", "3", "--disorder", "1", "--tlsrec", "1+s", "--auto=torst,redirect,ssl_err")
+    ),
+    FAKE_TTL5_SPLIT(
+        "fake_ttl5",
+        "Fake -1 (TTL 5) + Split 1 + TLSrec",
+        listOf("--fake", "-1", "--ttl", "5", "--split", "1", "--tlsrec", "1+s", "--auto=torst,redirect,ssl_err")
     );
 
     companion object {
+        val tunablePresets: List<DpiPreset> = listOf(
+            AUTO_BALANCED,
+            DISORDER_TLSREC,
+            OOB_SPLIT,
+            FAKE_TTL3_DISORDER,
+            FAKE_TTL5_SPLIT
+        )
+
         fun fromId(id: String?): DpiPreset =
-            entries.firstOrNull { it.id == id } ?: AUTO_BALANCED
+            entries.firstOrNull { it.id == id } ?: AUTO_TUNE
     }
 }
 
@@ -123,13 +160,16 @@ object BypassConfig {
     const val LOCAL_CIADPI_PORT = 10809
     const val LOCAL_USQUE_SOCKS_PORT = 10810
     const val LOCAL_SINGBOX_SOCKS_PORT = 10811
+    const val LOCAL_TUNER_CIADPI_PORT = 10819
     const val TUN_IPV4 = "198.18.0.1"
     const val TUN_DNS_IPV4 = "198.18.0.2"
+    const val TUN_IPV6 = "fdfe:dcba:9876::1"
     const val TUN_MTU = 8500
 
     /**
      * Catalog of popular Android games & platforms that enforce RU regional blocks.
      * In ALL_NON_RU SmartDNS mode (default), EVERY game is covered even if not listed here!
+     * For IP-geo-blocked or UDP-throttled games, use Full Tunnel (WARP / sing-box).
      */
     val KNOWN_GEO_GAMES = listOf(
         // Supercell (all 7 games)
@@ -168,25 +208,18 @@ object BypassConfig {
 
     val KNOWN_GAME_PACKAGES: Set<String> = KNOWN_GEO_GAMES.map { it.packageName }.toSet()
 
-    /**
-     * Curated domains used when SmartDnsScope == GAMES_ONLY.
-     * When SmartDnsScope == ALL_NON_RU (default), ALL non-.ru/.su/.рф domains go through SmartDNS failover.
-     */
     val SMART_DNS_DOMAINS = listOf(
-        // Supercell
         "supercell.com", "supercellid.com", "supercellgames.com", "supercell.net", "scstore.com", "sc-id.com",
         "brawlstarsgame.com", "brawlstars.com", "clashroyaleapp.com", "clashroyale.com",
         "clashofclans.com", "clash.com", "haydaygame.com", "hayday.com",
         "boombeachgame.com", "boombeach.com", "squadbustersgame.com", "squadbusters.com",
         "moco.game", "mocogame.com",
-        // Riot / Epic / EA / Ubisoft / Blizzard / Activision
         "riotgames.com", "riotcdn.net", "playvalorant.com", "leagueoflegends.com",
         "epicgames.com", "epicgames.dev", "fortnite.com", "eac-cdn.com", "easyanticheat.net",
         "ea.com", "electronicarts.com", "battlefield.com", "respawn.com",
         "ubisoft.com", "ubi.com",
         "battle.net", "blizzard.com", "blzstatic.com",
         "activision.com", "callofduty.com", "demonware.net",
-        // Bungie / WB Games / Roblox / Sony / Xbox / Nintendo / Niantic / Bandai
         "bungie.net", "bungie.org", "marathonthegame.com", "deadorbit.net", "gravityshavings.net",
         "wbgames.com", "wbplay.com", "wbagora.com", "back4blood.com", "turtlerockstudios.com", "vivox.com",
         "roblox.com", "rbxcdn.com", "rblx.co", "rbxinfra.net",
@@ -208,7 +241,7 @@ object BypassConfig {
         "ru.gazprombank.android.mobilebank.app",
         "ru.raiffeisennews",
         "ru.sovcomcard.halva.v1",
-        "ru.rostel", // Госуслуги
+        "ru.rostel",
         "ru.ozon.app.android",
         "com.wildberries.ru",
         "ru.yandex.searchplugin",

@@ -8,6 +8,10 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -18,12 +22,15 @@ import io.github.alehandroid.zaprethub.R
 import io.github.alehandroid.zaprethub.core.AppPreferences
 import io.github.alehandroid.zaprethub.core.BypassConfig
 import io.github.alehandroid.zaprethub.core.BypassMode
+import io.github.alehandroid.zaprethub.core.CiadpiAutoTuner
 import io.github.alehandroid.zaprethub.core.DohProvider
+import io.github.alehandroid.zaprethub.core.DpiPreset
 import io.github.alehandroid.zaprethub.core.LocalSocksDnsMux
 import io.github.alehandroid.zaprethub.core.RoutingMode
 import io.github.alehandroid.zaprethub.core.SingBoxConfigBuilder
-import io.github.alehandroid.zaprethub.core.SmartDohResolver
 import io.github.alehandroid.zaprethub.core.SmartDnsScope
+import io.github.alehandroid.zaprethub.core.SmartDohResolver
+import io.github.alehandroid.zaprethub.core.UsqueTransport
 import io.github.alehandroid.zaprethub.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +61,7 @@ data class VpnStatusSnapshot(
     val mode: BypassMode = BypassMode.AUTO_WHITELIST_CASCADE,
     val smartDnsActive: Boolean = false,
     val activeEngine: String = "",
+    val activeSocksPort: Int = 0,
     val whitelistWarning: Boolean = false
 )
 
@@ -67,6 +75,7 @@ class ZapretVpnService : VpnService() {
     private var singBoxProcess: Process? = null
     private var socksMux: LocalSocksDnsMux? = null
     private var dohResolver: SmartDohResolver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var prefs: AppPreferences
 
     override fun onCreate() {
@@ -117,81 +126,123 @@ class ZapretVpnService : VpnService() {
         try {
             updateStatus(VpnRunState.STARTING, "Подготовка локального туннеля...", mode, false, "")
 
-            // Helper resolver used strictly for pre-flight connectivity probing (no TUN yet)
             val probeResolver = SmartDohResolver(
                 protectSocket = { sock -> protect(sock) },
                 smartDnsEnabled = { true },
                 smartDnsScope = { scope },
                 defaultProvider = { prefs.defaultDoh },
                 customDoh = customDoh,
-                upstreamSocksPort = { 0 }
+                upstreamSocksPort = { 0 },
+                suppressIpv6Aaaa = { prefs.blockIpv6Leak }
             )
 
             var tcpUpstreamPort = 0
             var udpUpstreamPort = 0
             var dohTunnelPort = 0
             var smartDnsOn = prefs.smartDnsEnabled && mode != BypassMode.DPI_ONLY
+            var isIpv4OnlyEngine = true
             var activeEngine: String
             var detail: String
 
             when (mode) {
                 BypassMode.AUTO_WHITELIST_CASCADE -> {
-                    updateStatus(VpnRunState.STARTING, "Проверяю доступность SmartDNS...", mode, false, "")
-                    val primary = prefs.defaultDoh
-                    val smartOk = probeResolver.isReachable(primary) ||
-                        (primary != DohProvider.XBOX_DNS && probeResolver.isReachable(DohProvider.XBOX_DNS)) ||
-                        (primary != DohProvider.COMSS_DNS && probeResolver.isReachable(DohProvider.COMSS_DNS))
-
-                    if (smartOk) {
-                        startCiadpi()
-                        tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
-                        udpUpstreamPort = 0
-                        dohTunnelPort = 0
-                        smartDnsOn = true
-                        activeEngine = "DPI + SmartDNS"
-                        detail = "ciadpi + SmartDNS ($scopeLabel)"
-                    } else if (hasUsqueBinary() && tryStartUsqueVerified(probeResolver, prefs.usqueCustomSni, mode)) {
-                        tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                        udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                        dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
-                        smartDnsOn = true
-                        activeEngine = "WARP MASQUE h2"
-                        detail = "SmartDNS заблокирован → активен WARP MASQUE h2 (TCP+UDP)"
-                    } else if (prefs.customProxyUri.isNotBlank()) {
-                        updateStatus(VpnRunState.STARTING, "WARP недоступен → запускаю sing-box (Анти-БС)...", mode, false, "")
-                        startSingBox(
-                            uri = prefs.customProxyUri,
-                            sniOverride = prefs.customProxySniOverride,
-                            tlsFragment = prefs.singBoxTlsFragment
-                        )
-                        if (!probeResolver.isReachable(DohProvider.CLOUDFLARE, viaSocksPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT)) {
-                            stopProcess(singBoxProcess)
-                            singBoxProcess = null
+                    if (prefs.preferFullGameTunnel) {
+                        // Full-tunnel priority for IP-geo-blocked & UDP-throttled games (non-RU egress IP!)
+                        val nodeCount = SingBoxConfigBuilder.countValidNodes(prefs.customProxyUri)
+                        if (nodeCount > 0 && tryStartSingBoxVerified(probeResolver, mode, nodeCount)) {
+                            tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                            udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                            dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                            smartDnsOn = true
+                            isIpv4OnlyEngine = false
+                            activeEngine = "sing-box ($nodeCount)"
+                            detail = if (nodeCount >= 2) {
+                                "Полный туннель: sing-box urltest ($nodeCount узла, TCP+UDP)"
+                            } else {
+                                "Полный туннель: sing-box (TCP+UDP + DoH)"
+                            }
+                        } else if (hasUsqueBinary()) {
+                            val transport = tryStartUsqueWithFallback(probeResolver, mode)
+                            if (transport != null) {
+                                tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                smartDnsOn = true
+                                isIpv4OnlyEngine = true
+                                activeEngine = "WARP $transport"
+                                detail = "Полный игровой туннель: WARP MASQUE $transport (не-RU IP, TCP+UDP)"
+                            } else {
+                                throw IllegalStateException(
+                                    "Не удалось поднять полный туннель (WARP и sing-box недоступны). Добавьте рабочий VLESS/Reality/Hysteria2 узел в Настройках → «Анти-БС / Прокси»."
+                                )
+                            }
+                        } else {
                             throw IllegalStateException(
-                                "Оператор блокирует SmartDNS и WARP, а профиль sing-box не отвечает. Проверьте ссылку VLESS/Reality (RU-SNI/CDN)."
+                                "Для полного игрового туннеля нужен arm64-v8a (WARP) либо ссылка VLESS/Hysteria2/TUIC в Настройках."
                             )
                         }
-                        tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                        udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                        dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
-                        smartDnsOn = true
-                        activeEngine = "sing-box (Анти-БС)"
-                        detail = "Анти-БС: sing-box TCP+UDP + туннелированный DoH"
                     } else {
-                        throw IllegalStateException(
-                            "Обнаружен жёсткий белый список оператора: SmartDNS и WARP недоступны. " +
-                                "Добавьте свой VLESS/Reality (RU-SNI/CDN) в Настройках → «Анти-БС / Прокси»."
-                        )
+                        updateStatus(VpnRunState.STARTING, "Проверяю доступность SmartDNS...", mode, false, "")
+                        val primary = prefs.defaultDoh
+                        val smartOk = probeResolver.isReachable(primary) ||
+                            (primary != DohProvider.XBOX_DNS && probeResolver.isReachable(DohProvider.XBOX_DNS)) ||
+                            (primary != DohProvider.COMSS_DNS && probeResolver.isReachable(DohProvider.COMSS_DNS))
+
+                        if (smartOk) {
+                            val chosen = resolveAndStartCiadpi(mode)
+                            tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
+                            udpUpstreamPort = 0
+                            dohTunnelPort = 0
+                            smartDnsOn = true
+                            isIpv4OnlyEngine = true
+                            activeEngine = "DPI + SmartDNS"
+                            detail = "ciadpi (${chosen.id}) + SmartDNS ($scopeLabel)"
+                        } else {
+                            val transport = if (hasUsqueBinary()) {
+                                tryStartUsqueWithFallback(probeResolver, mode)
+                            } else null
+
+                            if (transport != null) {
+                                tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
+                                smartDnsOn = true
+                                isIpv4OnlyEngine = true
+                                activeEngine = "WARP $transport"
+                                detail = "SmartDNS заблокирован → активен WARP MASQUE $transport (TCP+UDP)"
+                            } else {
+                                val nodeCount = SingBoxConfigBuilder.countValidNodes(prefs.customProxyUri)
+                                if (nodeCount > 0 && tryStartSingBoxVerified(probeResolver, mode, nodeCount)) {
+                                    tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                                    udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                                    dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
+                                    smartDnsOn = true
+                                    isIpv4OnlyEngine = false
+                                    activeEngine = "sing-box ($nodeCount)"
+                                    detail = "Анти-БС: sing-box ($nodeCount узел/узла, TCP+UDP + DoH)"
+                                } else {
+                                    throw IllegalStateException(
+                                        "Обнаружен жёсткий белый список оператора: SmartDNS и WARP недоступны. " +
+                                            "Добавьте доступный релей (RU VPS → EU, VLESS/Reality, Hysteria2, TUIC или подписку) в Настройках → «Анти-БС / Прокси»."
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 BypassMode.DPI_AND_ALL_SMARTDNS -> {
-                    startCiadpi()
+                    val chosen = resolveAndStartCiadpi(mode)
                     tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
                     udpUpstreamPort = 0
                     dohTunnelPort = 0
+                    isIpv4OnlyEngine = true
                     activeEngine = if (smartDnsOn) "DPI + SmartDNS" else "DPI"
-                    detail = if (smartDnsOn) "ciadpi + SmartDNS ($scopeLabel)" else "Только ciadpi DPI-обход"
+                    detail = if (smartDnsOn) {
+                        "ciadpi (${chosen.id}) + SmartDNS ($scopeLabel)"
+                    } else {
+                        "Только ciadpi (${chosen.id})"
+                    }
                 }
 
                 BypassMode.SMARTDNS_ONLY -> {
@@ -199,6 +250,7 @@ class ZapretVpnService : VpnService() {
                     udpUpstreamPort = 0
                     dohTunnelPort = 0
                     smartDnsOn = true
+                    isIpv4OnlyEngine = true
                     activeEngine = "SmartDNS"
                     detail = "SmartDNS ($scopeLabel) • мин. расход батареи"
                 }
@@ -209,53 +261,60 @@ class ZapretVpnService : VpnService() {
                             "Встроенный модуль libusque.so доступен только для arm64-v8a. Используйте sing-box или SmartDNS."
                         )
                     }
-                    updateStatus(VpnRunState.STARTING, "Подключаю Cloudflare WARP MASQUE h2...", mode, false, "")
-                    if (!tryStartUsqueVerified(probeResolver, prefs.usqueCustomSni, mode)) {
-                        throw IllegalStateException(
-                            "Cloudflare WARP MASQUE h2 не смог подключиться (возможно, оператор режет IP Cloudflare — используйте VLESS/Reality в sing-box)."
+                    val transport = tryStartUsqueWithFallback(probeResolver, mode)
+                        ?: throw IllegalStateException(
+                            "Cloudflare WARP MASQUE не подключился (возможно, оператор режет подсети Cloudflare — используйте релей в sing-box)."
                         )
-                    }
                     tcpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                     udpUpstreamPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                     dohTunnelPort = BypassConfig.LOCAL_USQUE_SOCKS_PORT
                     smartDnsOn = true
-                    activeEngine = "WARP MASQUE h2"
-                    detail = "WARP MASQUE h2 • полный TCP+UDP не-RU туннель"
+                    isIpv4OnlyEngine = true
+                    activeEngine = "WARP $transport"
+                    detail = "WARP MASQUE $transport • полный TCP+UDP не-RU туннель"
                 }
 
                 BypassMode.CUSTOM_SINGBOX -> {
                     val uri = prefs.customProxyUri
                     val err = SingBoxConfigBuilder.validateUri(uri)
                     if (err != null) throw IllegalStateException(err)
-                    updateStatus(VpnRunState.STARTING, "Запускаю sing-box (Анти-БС)...", mode, false, "")
+                    val nodeCount = SingBoxConfigBuilder.countValidNodes(uri)
+                    updateStatus(VpnRunState.STARTING, "Запускаю sing-box ($nodeCount узл.)...", mode, false, "")
                     startSingBox(uri, prefs.customProxySniOverride, prefs.singBoxTlsFragment)
                     tcpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                     udpUpstreamPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                     dohTunnelPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT
                     smartDnsOn = true
-                    activeEngine = "sing-box (Анти-БС)"
-                    detail = "sing-box • TCP+UDP + DoH через прокси"
+                    isIpv4OnlyEngine = false
+                    activeEngine = "sing-box ($nodeCount)"
+                    detail = if (nodeCount >= 2) {
+                        "sing-box urltest ($nodeCount узла) • TCP+UDP + DoH"
+                    } else {
+                        "sing-box • TCP+UDP + DoH через прокси"
+                    }
                 }
 
                 BypassMode.DPI_ONLY -> {
-                    startCiadpi()
+                    val chosen = resolveAndStartCiadpi(mode)
                     tcpUpstreamPort = BypassConfig.LOCAL_CIADPI_PORT
                     udpUpstreamPort = 0
                     dohTunnelPort = 0
                     smartDnsOn = false
+                    isIpv4OnlyEngine = true
                     activeEngine = "DPI"
-                    detail = "Только DPI-обход (ciadpi)"
+                    detail = "Только DPI-обход (${chosen.id})"
                 }
             }
 
-            // Start live SmartDohResolver (tunneling DoH through SOCKS5 when WARP / sing-box is active)
+            val suppressIpv6 = prefs.blockIpv6Leak && isIpv4OnlyEngine
             val liveResolver = SmartDohResolver(
                 protectSocket = { sock -> protect(sock) },
                 smartDnsEnabled = { smartDnsOn },
                 smartDnsScope = { prefs.smartDnsScope },
                 defaultProvider = { prefs.defaultDoh },
                 customDoh = customDoh,
-                upstreamSocksPort = { dohTunnelPort }
+                upstreamSocksPort = { dohTunnelPort },
+                suppressIpv6Aaaa = { suppressIpv6 }
             )
             dohResolver = liveResolver
 
@@ -265,12 +324,15 @@ class ZapretVpnService : VpnService() {
                 udpUpstreamPort = udpUpstreamPort,
                 dohResolver = liveResolver,
                 protectTcp = { sock -> protect(sock) },
-                protectUdp = { ds -> protect(ds) }
+                protectUdp = { ds -> protect(ds) },
+                blockIpv6Connect = suppressIpv6,
+                interceptPrivateDns = prefs.interceptPrivateDns && smartDnsOn,
+                dropQuicInDpiMode = prefs.dropQuicInDpiMode
             )
             mux.start()
             socksMux = mux
 
-            // Build Android VPN TUN interface
+            // Build Android VPN TUN interface (capture IPv6 too when blockIpv6Leak enabled!)
             val builder = Builder()
                 .setSession("ZapretHub")
                 .setMtu(BypassConfig.TUN_MTU)
@@ -278,6 +340,13 @@ class ZapretVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer(BypassConfig.TUN_DNS_IPV4)
                 .setBlocking(false)
+
+            if (prefs.blockIpv6Leak) {
+                try {
+                    builder.addAddress(BypassConfig.TUN_IPV6, 126)
+                    builder.addRoute("::", 0)
+                } catch (_: Exception) {}
+            }
 
             val pm = packageManager
             if (prefs.routingMode == RoutingMode.SELECTED_ONLY) {
@@ -298,14 +367,16 @@ class ZapretVpnService : VpnService() {
             tunInterface = tun
 
             val yamlFile = File(cacheDir, "hev-tunnel.yml")
-            yamlFile.writeText(buildHevYaml(), Charsets.UTF_8)
+            yamlFile.writeText(buildHevYaml(includeIpv6 = prefs.blockIpv6Leak), Charsets.UTF_8)
 
             val started = TProxyService.TProxyStartService(yamlFile.absolutePath, tun.fd)
             if (!started) {
                 throw IllegalStateException("Не удалось запустить hev-socks5-tunnel.")
             }
 
-            updateStatus(VpnRunState.RUNNING, detail, mode, smartDnsOn, activeEngine)
+            registerNetworkHandoffCallback()
+            val liveSocks = if (udpUpstreamPort > 0) udpUpstreamPort else tcpUpstreamPort
+            updateStatus(VpnRunState.RUNNING, detail, mode, smartDnsOn, activeEngine, liveSocks)
             updateNotification(detail)
             requestTileRefresh()
         } catch (e: Exception) {
@@ -313,7 +384,7 @@ class ZapretVpnService : VpnService() {
             val isWhitelist = msg.contains("белый список", ignoreCase = true) ||
                 msg.contains("блокирует SmartDNS", ignoreCase = true)
             cleanupSync()
-            updateStatus(VpnRunState.ERROR, msg, mode, false, "", whitelistWarning = isWhitelist)
+            updateStatus(VpnRunState.ERROR, msg, mode, false, "", 0, whitelistWarning = isWhitelist)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             requestTileRefresh()
@@ -322,17 +393,32 @@ class ZapretVpnService : VpnService() {
         }
     }
 
-    private fun startCiadpi() {
+    private fun resolveAndStartCiadpi(mode: BypassMode): DpiPreset {
         val ciadpiBin = File(applicationInfo.nativeLibraryDir, "libciadpi.so")
         if (!ciadpiBin.exists()) {
             throw IllegalStateException("Не найден встроенный модуль libciadpi.so для этого процессора.")
         }
+        val selected = prefs.dpiPreset
+        val effective = if (selected == DpiPreset.AUTO_TUNE) {
+            updateStatus(VpnRunState.STARTING, "Автоподбор стратегии ciadpi (16+ КБ)...", mode, false, "")
+            val res = CiadpiAutoTuner.findBestPreset(ciadpiBin, cacheDir)
+            if (res.passedAll) {
+                prefs.lastBestDpiPreset = res.bestPreset.id
+                res.bestPreset
+            } else {
+                DpiPreset.fromId(prefs.lastBestDpiPreset).takeIf { it != DpiPreset.AUTO_TUNE }
+                    ?: DpiPreset.AUTO_BALANCED
+            }
+        } else {
+            selected
+        }
+
         val cmd = mutableListOf(
             ciadpiBin.absolutePath,
             "-i", "127.0.0.1",
             "-p", BypassConfig.LOCAL_CIADPI_PORT.toString()
         )
-        cmd.addAll(prefs.dpiPreset.args)
+        cmd.addAll(effective.args)
         val tail = ArrayDeque<String>()
         val proc = ProcessBuilder(cmd)
             .redirectErrorStream(true)
@@ -344,14 +430,30 @@ class ZapretVpnService : VpnService() {
         if (!proc.isAlive) {
             throw IllegalStateException("ciadpi завершился сразу: ${tailText(tail)}")
         }
+        return effective
     }
 
     private fun hasUsqueBinary(): Boolean =
         File(applicationInfo.nativeLibraryDir, "libusque.so").exists()
 
-    private fun tryStartUsqueVerified(
+    private fun tryStartUsqueWithFallback(probeResolver: SmartDohResolver, mode: BypassMode): String? {
+        val attempts = when (prefs.usqueTransport) {
+            UsqueTransport.AUTO_H2_THEN_H3 -> listOf(true to "h2", false to "h3")
+            UsqueTransport.HTTP2_ONLY -> listOf(true to "h2")
+            UsqueTransport.HTTP3_ONLY -> listOf(false to "h3")
+        }
+        for ((useHttp2, label) in attempts) {
+            updateStatus(VpnRunState.STARTING, "Подключаю WARP MASQUE $label...", mode, false, "")
+            if (tryStartUsqueSingle(probeResolver, useHttp2, mode)) {
+                return label
+            }
+        }
+        return null
+    }
+
+    private fun tryStartUsqueSingle(
         probeResolver: SmartDohResolver,
-        customSni: String,
+        useHttp2: Boolean,
         mode: BypassMode
     ): Boolean {
         return try {
@@ -379,24 +481,31 @@ class ZapretVpnService : VpnService() {
                 }
             }
 
-            updateStatus(VpnRunState.STARTING, "Поднимаю туннель WARP MASQUE h2...", mode, false, "")
             val cmd = mutableListOf(
                 usqueBin.absolutePath,
                 "-c", configFile.absolutePath,
                 "socks",
                 "-b", "127.0.0.1",
                 "-p", BypassConfig.LOCAL_USQUE_SOCKS_PORT.toString(),
-                "--http2",
                 "-S",
                 "-m", "1280",
                 "--always-reconnect",
+                "--udp-timeout", "0",
                 "-d", "111.88.96.54",
                 "-d", "1.1.1.1"
             )
+            if (useHttp2) cmd.add("--http2")
+            val port = prefs.usqueCustomPort
+            if (port in 1..65535 && port != 443) {
+                cmd.add("-P")
+                cmd.add(port.toString())
+            }
+            val customSni = prefs.usqueCustomSni
             if (customSni.isNotBlank()) {
                 cmd.add("-s")
                 cmd.add(customSni.trim())
             }
+
             val tail = ArrayDeque<String>()
             val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(true)
@@ -421,6 +530,28 @@ class ZapretVpnService : VpnService() {
         } catch (_: Exception) {
             stopProcess(usqueProcess)
             usqueProcess = null
+            false
+        }
+    }
+
+    private fun tryStartSingBoxVerified(
+        probeResolver: SmartDohResolver,
+        mode: BypassMode,
+        nodeCount: Int
+    ): Boolean {
+        return try {
+            updateStatus(VpnRunState.STARTING, "Проверяю sing-box ($nodeCount узл.)...", mode, false, "")
+            startSingBox(prefs.customProxyUri, prefs.customProxySniOverride, prefs.singBoxTlsFragment)
+            if (!probeResolver.isReachable(DohProvider.CLOUDFLARE, viaSocksPort = BypassConfig.LOCAL_SINGBOX_SOCKS_PORT)) {
+                stopProcess(singBoxProcess)
+                singBoxProcess = null
+                false
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            stopProcess(singBoxProcess)
+            singBoxProcess = null
             false
         }
     }
@@ -456,6 +587,36 @@ class ZapretVpnService : VpnService() {
             singBoxProcess = null
             throw IllegalStateException("sing-box не запустился: ${tailText(tail)}")
         }
+    }
+
+    private fun registerNetworkHandoffCallback() {
+        unregisterNetworkHandoffCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                dohResolver?.clearCache()
+            }
+
+            override fun onLost(network: Network) {
+                dohResolver?.clearCache()
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkHandoffCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
     }
 
     private fun waitForLocalPort(port: Int, proc: Process, timeoutMs: Long): Boolean {
@@ -495,7 +656,6 @@ class ZapretVpnService : VpnService() {
         synchronized(tail) { tail.joinToString(" | ").ifBlank { "проверьте параметры" } }
 
     private fun applyExclusions(builder: Builder, pm: PackageManager) {
-        // Always exclude ZapretHub itself so ciadpi, usque, sing-box & SmartDohResolver never loop through TUN
         try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
         val excluded = buildSet {
             addAll(prefs.excludedPackages)
@@ -518,28 +678,29 @@ class ZapretVpnService : VpnService() {
         }
     }
 
-    private fun buildHevYaml(): String = """
-tunnel:
-  name: tun0
-  mtu: ${BypassConfig.TUN_MTU}
-  multi-queue: false
-  ipv4: ${BypassConfig.TUN_IPV4}
-  icmp: 'off'
-
-socks5:
-  port: ${BypassConfig.LOCAL_SOCKS_MUX_PORT}
-  address: 127.0.0.1
-  udp: 'udp'
-
-misc:
-  task-stack-size: 86016
-  tcp-buffer-size: 65536
-  udp-recv-buffer-size: 524288
-  connect-timeout: 10000
-  tcp-read-write-timeout: 300000
-  udp-read-write-timeout: 60000
-  log-level: warn
-""".trimIndent() + "\n"
+    private fun buildHevYaml(includeIpv6: Boolean): String = buildString {
+        append("tunnel:\n")
+        append("  name: tun0\n")
+        append("  mtu: ").append(BypassConfig.TUN_MTU).append("\n")
+        append("  multi-queue: false\n")
+        append("  ipv4: ").append(BypassConfig.TUN_IPV4).append("\n")
+        if (includeIpv6) {
+            append("  ipv6: '").append(BypassConfig.TUN_IPV6).append("'\n")
+        }
+        append("  icmp: 'off'\n\n")
+        append("socks5:\n")
+        append("  port: ").append(BypassConfig.LOCAL_SOCKS_MUX_PORT).append("\n")
+        append("  address: 127.0.0.1\n")
+        append("  udp: 'udp'\n\n")
+        append("misc:\n")
+        append("  task-stack-size: 86016\n")
+        append("  tcp-buffer-size: 65536\n")
+        append("  udp-recv-buffer-size: 524288\n")
+        append("  connect-timeout: 10000\n")
+        append("  tcp-read-write-timeout: 300000\n")
+        append("  udp-read-write-timeout: 60000\n")
+        append("  log-level: warn\n")
+    }
 
     private fun stopVpnInternal(keepService: Boolean = false) {
         if (!busy.compareAndSet(false, true)) return
@@ -568,6 +729,7 @@ misc:
     }
 
     private fun cleanupSync() {
+        unregisterNetworkHandoffCallback()
         try {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
@@ -584,7 +746,6 @@ misc:
         stopProcess(usqueProcess); usqueProcess = null
         stopProcess(singBoxProcess); singBoxProcess = null
 
-        // Remove ephemeral configs (proxy URI / tunnel yaml) from cache immediately on stop
         try { File(cacheDir, "sing-box.json").delete() } catch (_: Exception) {}
         try { File(cacheDir, "hev-tunnel.yml").delete() } catch (_: Exception) {}
 
@@ -671,9 +832,12 @@ misc:
             mode: BypassMode,
             smartDnsActive: Boolean,
             activeEngine: String,
+            activeSocksPort: Int = 0,
             whitelistWarning: Boolean = false
         ) {
-            _status.value = VpnStatusSnapshot(state, detail, mode, smartDnsActive, activeEngine, whitelistWarning)
+            _status.value = VpnStatusSnapshot(
+                state, detail, mode, smartDnsActive, activeEngine, activeSocksPort, whitelistWarning
+            )
         }
     }
 }

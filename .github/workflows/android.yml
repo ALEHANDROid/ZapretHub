@@ -151,18 +151,26 @@ jobs:
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon --stacktrace
           mkdir -p android_out
-          APK_SRC="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          cp "${APK_SRC}" android_out/ZapretHub-Android.apk
+          ls -lh android/app/build/outputs/apk/release/
+          ARM64_APK="$(find android/app/build/outputs/apk/release -name '*arm64-v8a*.apk' | head -n 1)"
+          UNIV_APK="$(find android/app/build/outputs/apk/release -name '*universal*.apk' | head -n 1)"
+          test -n "${ARM64_APK}"
+          test -n "${UNIV_APK}"
+          cp "${ARM64_APK}" android_out/ZapretHub-Android-arm64-v8a.apk
+          cp "${UNIV_APK}" android_out/ZapretHub-Android.apk
           cd android_out
+          sha256sum ZapretHub-Android-arm64-v8a.apk > ZapretHub-Android-arm64-v8a.apk.sha256
           sha256sum ZapretHub-Android.apk > ZapretHub-Android.apk.sha256
-          cat ZapretHub-Android.apk.sha256
-          ls -lh ZapretHub-Android.apk
+          cat ZapretHub-Android-arm64-v8a.apk.sha256 ZapretHub-Android.apk.sha256
+          ls -lh
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZapretHub-Android-APK
           path: |
+            android_out/ZapretHub-Android-arm64-v8a.apk
+            android_out/ZapretHub-Android-arm64-v8a.apk.sha256
             android_out/ZapretHub-Android.apk
             android_out/ZapretHub-Android.apk.sha256
 
@@ -172,6 +180,8 @@ jobs:
         with:
           name: ZapretHub Android ${{ github.ref_name }}
           files: |
+            android_out/ZapretHub-Android-arm64-v8a.apk
+            android_out/ZapretHub-Android-arm64-v8a.apk.sha256
             android_out/ZapretHub-Android.apk
             android_out/ZapretHub-Android.apk.sha256
           generate_release_notes: true

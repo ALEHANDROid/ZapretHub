@@ -26,7 +26,8 @@ class SmartDohResolver(
     private val smartDnsScope: () -> SmartDnsScope,
     private val defaultProvider: () -> DohProvider,
     private val customDoh: () -> CustomDohEndpoint? = { null },
-    private val upstreamSocksPort: () -> Int = { 0 }
+    private val upstreamSocksPort: () -> Int = { 0 },
+    private val suppressIpv6Aaaa: () -> Boolean = { true }
 ) {
     private data class CacheEntry(val response: ByteArray, val expiresAtMs: Long)
 
@@ -45,6 +46,11 @@ class SmartDohResolver(
     fun resolveRawQuery(query: ByteArray): ByteArray {
         if (query.size < 12) return buildErrorResponse(query, rcode = 1)
         val qInfo = parseQuestion(query) ?: return buildErrorResponse(query, rcode = 1)
+
+        // Prevent IPv6 bypass/blackhole on mobile carriers when running IPv4-only engine
+        if (qInfo.qtype == 28 && suppressIpv6Aaaa() && !BypassConfig.isRussianDomain(qInfo.name)) {
+            return buildEmptyNoErrorResponse(query)
+        }
 
         val cacheKey = "${qInfo.name.lowercase()}:${qInfo.qtype}:${qInfo.qclass}"
         val now = System.currentTimeMillis()
@@ -408,6 +414,9 @@ class SmartDohResolver(
         out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0; out[10] = 0; out[11] = 0
         return out
     }
+
+    private fun buildEmptyNoErrorResponse(query: ByteArray): ByteArray =
+        buildErrorResponse(query, rcode = 0)
 
     private fun buildIpv4Query(domain: String): ByteArray {
         val out = ByteArrayOutputStream()

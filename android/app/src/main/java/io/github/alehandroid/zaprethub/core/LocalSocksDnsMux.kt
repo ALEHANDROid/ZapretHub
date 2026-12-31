@@ -21,16 +21,12 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Local loopback SOCKS5 frontend sitting between hev-socks5-tunnel (127.0.0.1:10808) and
  * the active upstream engine:
- * - tcpUpstreamPort == 0   -> direct VpnService.protect() TCP (SmartDNS-only mode)
- * - tcpUpstreamPort == 10809 -> ciadpi (ByeDPI DPI desync)
- * - tcpUpstreamPort == 10810 -> usque (Cloudflare WARP MASQUE HTTP/2)
- * - tcpUpstreamPort == 10811 -> sing-box (VLESS/Reality/WS/gRPC/Trojan/SS/SOCKS5/HTTP)
- *
- * - udpUpstreamPort == 0   -> direct VpnService.protect() UDP (lowest gaming ping)
- * - udpUpstreamPort > 0    -> SOCKS5 UDP ASSOCIATE relayed through usque or sing-box
- *                             (falls back cleanly to direct protected UDP if upstream rejects UDP)
- *
- * UDP port 53 DNS packets are ALWAYS intercepted and resolved via SmartDohResolver.
+ * - Intercepts BOTH UDP/53 and TCP/53 DNS -> SmartDohResolver.
+ * - Optional TCP/853 DoT fast-reject so Android Private DNS immediately falls back to SmartDohResolver.
+ * - Optional UDP/443 QUIC drop ONLY in ciadpi DPI mode (udpUpstreamPort == 0) so apps switch
+ *   instantly to TCP+TLS through ciadpi instead of stalling on TSPU-dropped QUIC.
+ * - Optional IPv6 TCP fast-reject (atyp == 0x04) when IPv4-only engine is active (no IPv6 leak!).
+ * - Relays non-53 UDP through SOCKS5 UDP ASSOCIATE when usque/sing-box is active, or direct protect().
  */
 class LocalSocksDnsMux(
     private val listenPort: Int,
@@ -38,7 +34,10 @@ class LocalSocksDnsMux(
     private val udpUpstreamPort: Int,
     private val dohResolver: SmartDohResolver,
     private val protectTcp: (Socket) -> Boolean,
-    private val protectUdp: (DatagramSocket) -> Boolean
+    private val protectUdp: (DatagramSocket) -> Boolean,
+    private val blockIpv6Connect: Boolean = true,
+    private val interceptPrivateDns: Boolean = true,
+    private val dropQuicInDpiMode: Boolean = true
 ) {
     private val running = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool()
@@ -111,7 +110,6 @@ class LocalSocksDnsMux(
         val input = DataInputStream(client.getInputStream())
         val output = client.getOutputStream()
 
-        // 1. SOCKS5 greeting
         val ver = input.readUnsignedByte()
         if (ver != 0x05) return
         val nMethods = input.readUnsignedByte()
@@ -125,10 +123,9 @@ class LocalSocksDnsMux(
         output.write(byteArrayOf(0x05, 0x00))
         output.flush()
 
-        // 2. Request
         val rVer = input.readUnsignedByte()
         val cmd = input.readUnsignedByte()
-        input.readUnsignedByte() // RSV
+        input.readUnsignedByte()
         val atyp = input.readUnsignedByte()
         if (rVer != 0x05) return
 
@@ -145,47 +142,82 @@ class LocalSocksDnsMux(
         }
     }
 
+    private fun handleTcpDns(client: Socket, clientIn: DataInputStream, clientOut: OutputStream) {
+        clientOut.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+        clientOut.flush()
+        client.soTimeout = 6000
+        try {
+            while (running.get()) {
+                val lenHi = clientIn.read()
+                if (lenHi < 0) break
+                val lenLo = clientIn.read()
+                if (lenLo < 0) break
+                val qLen = (lenHi shl 8) or lenLo
+                if (qLen !in 12..4096) break
+                val query = ByteArray(qLen)
+                clientIn.readFully(query)
+                lastDnsQueries++
+                val resp = dohResolver.resolveRawQuery(query)
+                clientOut.write((resp.size ushr 8) and 0xFF)
+                clientOut.write(resp.size and 0xFF)
+                clientOut.write(resp)
+                clientOut.flush()
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun handleTcpConnect(
         client: Socket,
-        clientIn: InputStream,
+        clientIn: DataInputStream,
         clientOut: OutputStream,
         target: SocksAddr,
         port: Int
     ) {
+        // Intercept RFC 1035 TCP DNS (used when answers exceed UDP MTU)
+        if (port == 53) {
+            handleTcpDns(client, clientIn, clientOut)
+            return
+        }
+
+        // Fast-reject Private DNS (DoT TCP/853) so Android falls back to SmartDohResolver immediately
+        if (interceptPrivateDns && port == 853) {
+            sendConnectError(clientOut)
+            return
+        }
+
+        // Fast-reject raw IPv6 TCP destinations when running an IPv4-only engine (prevents IPv6 leak)
+        if (blockIpv6Connect && target.atyp == 0x04) {
+            sendConnectError(clientOut)
+            return
+        }
+
         val upstream = Socket()
         activeSockets.add(upstream)
         try {
             upstream.tcpNoDelay = true
             upstream.soTimeout = 15000
             if (tcpUpstreamPort > 0) {
-                // Route TCP through local SOCKS5 upstream (ciadpi / usque / sing-box)
                 upstream.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), tcpUpstreamPort), 6000)
                 val upIn = DataInputStream(upstream.getInputStream())
                 val upOut = upstream.getOutputStream()
 
                 upOut.write(byteArrayOf(0x05, 0x01, 0x00))
                 upOut.flush()
-                val gVer = upIn.readUnsignedByte()
-                val gMethod = upIn.readUnsignedByte()
-                if (gVer != 0x05 || gMethod != 0x00) {
+                if (upIn.readUnsignedByte() != 0x05 || upIn.readUnsignedByte() != 0x00) {
                     sendConnectError(clientOut)
                     return
                 }
 
                 val req = ByteArrayOutputStream(6 + target.rawBytes.size)
-                req.write(0x05)
-                req.write(0x01)
-                req.write(0x00)
-                req.write(target.atyp)
-                req.write(target.rawBytes)
-                req.write((port ushr 8) and 0xFF)
-                req.write(port and 0xFF)
+                req.write(0x05); req.write(0x01); req.write(0x00)
+                req.write(target.atyp); req.write(target.rawBytes)
+                req.write((port ushr 8) and 0xFF); req.write(port and 0xFF)
                 upOut.write(req.toByteArray())
                 upOut.flush()
 
                 val rVer = upIn.readUnsignedByte()
                 val rep = upIn.readUnsignedByte()
-                upIn.readUnsignedByte() // RSV
+                upIn.readUnsignedByte()
                 val bAtyp = upIn.readUnsignedByte()
                 val bAddr = readSocksAddr(upIn, bAtyp)
                 val bPort = upIn.readUnsignedShort()
@@ -195,18 +227,13 @@ class LocalSocksDnsMux(
                 }
 
                 val reply = ByteArrayOutputStream(6 + bAddr.rawBytes.size)
-                reply.write(0x05)
-                reply.write(rep)
-                reply.write(0x00)
-                reply.write(bAddr.atyp)
-                reply.write(bAddr.rawBytes)
-                reply.write((bPort ushr 8) and 0xFF)
-                reply.write(bPort and 0xFF)
+                reply.write(0x05); reply.write(rep); reply.write(0x00)
+                reply.write(bAddr.atyp); reply.write(bAddr.rawBytes)
+                reply.write((bPort ushr 8) and 0xFF); reply.write(bPort and 0xFF)
                 clientOut.write(reply.toByteArray())
                 clientOut.flush()
                 if (rep != 0x00) return
             } else {
-                // Direct protected TCP socket (SmartDNS-only mode — zero DPI/tunnel overhead)
                 protectTcp(upstream)
                 val dst = InetAddress.getByName(target.hostString)
                 upstream.connect(InetSocketAddress(dst, port), 8000)
@@ -252,7 +279,7 @@ class LocalSocksDnsMux(
             output.flush()
             val ver = input.readUnsignedByte()
             val rep = input.readUnsignedByte()
-            input.readUnsignedByte() // RSV
+            input.readUnsignedByte()
             val atyp = input.readUnsignedByte()
             val bAddr = readSocksAddr(input, atyp)
             val bPort = input.readUnsignedShort()
@@ -286,7 +313,6 @@ class LocalSocksDnsMux(
                 activeSockets.add(upCtrl)
                 DatagramSocket()
             } else {
-                // Upstream rejected UDP Associate (e.g. HTTP proxy outbound) -> direct protected fallback
                 DatagramSocket().also { protectUdp(it) }
             }
         } else {
@@ -297,13 +323,14 @@ class LocalSocksDnsMux(
         activeUdpSockets.add(outboundSocket)
 
         val relayPort = relaySocket.localPort
-        val reply = byteArrayOf(
-            0x05, 0x00, 0x00, 0x01,
-            127, 0, 0, 1,
-            ((relayPort ushr 8) and 0xFF).toByte(),
-            (relayPort and 0xFF).toByte()
+        clientOut.write(
+            byteArrayOf(
+                0x05, 0x00, 0x00, 0x01,
+                127, 0, 0, 1,
+                ((relayPort ushr 8) and 0xFF).toByte(),
+                (relayPort and 0xFF).toByte()
+            )
         )
-        clientOut.write(reply)
         clientOut.flush()
 
         val alive = AtomicBoolean(true)
@@ -324,7 +351,6 @@ class LocalSocksDnsMux(
                 if (parsed.frag != 0) continue
 
                 if (parsed.dstPort == 53) {
-                    // Intercept DNS -> SmartDohResolver (tunneled over SOCKS5 when anti-whitelist tunnel active!)
                     lastDnsQueries++
                     val clientSockAddr = pkt.socketAddress
                     val headerPrefix = parsed.headerCopy
@@ -343,13 +369,16 @@ class LocalSocksDnsMux(
                         } catch (_: Exception) {}
                     }
                 } else if (upTarget != null) {
-                    // Full-tunnel UDP relay through usque / sing-box SOCKS5 UDP Associate (keeps SOCKS5 UDP header)
+                    // Full-tunnel UDP relay via usque / sing-box (keeps QUIC & games tunneled!)
                     try {
                         val copy = pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
                         outboundSocket.send(DatagramPacket(copy, copy.size, upTarget))
                     } catch (_: Exception) {}
                 } else {
-                    // Direct protected UDP relay (low-latency gaming, Voice, QUIC)
+                    // In DPI mode (no UDP tunnel), drop IPv6 UDP leaks and optionally drop QUIC/443
+                    // so YouTube/Discord/browsers instantly fall back to TCP+TLS through ciadpi.
+                    if (blockIpv6Connect && parsed.addr.atyp == 0x04) continue
+                    if (dropQuicInDpiMode && tcpUpstreamPort > 0 && parsed.dstPort == 443) continue
                     try {
                         val dst = InetAddress.getByName(parsed.addr.hostString)
                         outboundSocket.send(DatagramPacket(parsed.payload, parsed.payload.size, dst, parsed.dstPort))
@@ -369,7 +398,6 @@ class LocalSocksDnsMux(
                 }
                 val clientSockAddr = lastClientAddr.get() ?: continue
                 val outBytes = if (upTarget != null) {
-                    // Already framed with SOCKS5 UDP header by upstream usque / sing-box
                     pkt.data.copyOfRange(pkt.offset, pkt.offset + pkt.length)
                 } else {
                     val srcBytes = pkt.address.address
@@ -398,7 +426,7 @@ class LocalSocksDnsMux(
             client.soTimeout = 0
             val tmp = ByteArray(16)
             while (running.get() && clientIn.read(tmp) >= 0) {
-                // Keep association alive until TCP control socket closes
+                // Keep alive until TCP control socket closes
             }
         } catch (_: Exception) {
         } finally {
