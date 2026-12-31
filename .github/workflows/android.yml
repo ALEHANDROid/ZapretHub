@@ -158,7 +158,11 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          script: gradle -p android connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 --no-daemon
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-x86_64-debug.apk
+            adb shell pm grant io.github.alehandroid.zaprethub.debug android.permission.POST_NOTIFICATIONS
+            adb shell appops set io.github.alehandroid.zaprethub.debug ACTIVATE_VPN allow
+            gradle -p android connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.testVpn=true --no-daemon
 
       - name: Run unit tests and lint
         run: gradle -p android testDebugUnitTest lintDebug --no-daemon

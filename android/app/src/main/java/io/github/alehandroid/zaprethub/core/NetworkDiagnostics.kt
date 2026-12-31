@@ -4,9 +4,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
-import kotlin.concurrent.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Пошаговая диагностика цепочки обхода.
@@ -16,7 +14,7 @@ import kotlin.concurrent.withLock
  * Все методы блокирующие — вызывать из корутины с Dispatchers.IO.
  */
 class NetworkDiagnostics(
-    private val protectSocket: (java.net.Socket) -> Boolean,
+    private val nativeLibraryDir: File,
     private val smartDohResolver: SmartDohResolver,
     private val prefs: AppPreferences
 ) {
@@ -92,8 +90,8 @@ class NetworkDiagnostics(
         return withContext(kotlinx.coroutines.Dispatchers.IO) {
             ProbeResult(
                 stage = "ciadpi (DPI-обход)",
-                ok = true,
-                message = "бинарник найден в APK",
+                ok = File(nativeLibraryDir, "libciadpi.so").canExecute(),
+                message = "Проверка исполняемого файла ciadpi",
                 detail = null
             )
         }
@@ -103,8 +101,8 @@ class NetworkDiagnostics(
         return withContext(kotlinx.coroutines.Dispatchers.IO) {
             ProbeResult(
                 stage = "WARP MASQUE h2 (usque)",
-                ok = true,
-                message = "бинарник найден, требуется запуск туннеля",
+                ok = File(nativeLibraryDir, "libusque.so").canExecute(),
+                message = "Проверка исполняемого файла usque",
                 detail = null
             )
         }
