@@ -38,7 +38,7 @@ jobs:
       - name: Package standalone Android diagnostics
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
           bash dev/android/build.sh
           cp dev/android/ZapretHub-Dev.apk dist/ZapretHub-Dev-2.0-preview1.apk
           cd dist

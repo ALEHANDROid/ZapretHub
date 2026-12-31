@@ -52,7 +52,7 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build diagnostics and verify test signature
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'build-tools;34.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'build-tools;34.0.0'
           bash dev/android/build.sh
       - name: Test full Android sources without packaging VPN engines
         run: gradle -p android testDebugUnitTest assembleDebug lintDebug --no-daemon
