@@ -17,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -43,7 +44,8 @@ class LocalSocksDnsMux(
     private val protectUdp: (DatagramSocket) -> Boolean,
     private val blockIpv6Connect: Boolean = true,
     private val interceptPrivateDns: Boolean = true,
-    private val dropQuicInDpiMode: Boolean = true
+    private val dropQuicInDpiMode: Boolean = true,
+    private val upstreamClosesOnFin: Boolean = tcpUpstreamPort == BypassConfig.LOCAL_CIADPI_PORT
 ) {
     private val running = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool()
@@ -282,9 +284,21 @@ class LocalSocksDnsMux(
             val download = executor.submit {
                 relayStream(upstream, client, lastActivity)
             }
-            relayStream(client, upstream, lastActivity)
-            // A half-close after a request must not discard the remainder of the response.
-            download.get()
+            relayStream(client, upstream, lastActivity, forwardFin = !upstreamClosesOnFin)
+            // ciadpi closes both directions on FIN. After a client finishes sending, let
+            // a response in progress drain, but do not pin an idle connection indefinitely.
+            if (upstreamClosesOnFin) {
+                while (running.get()) {
+                    try {
+                        download.get(15, TimeUnit.SECONDS)
+                        break
+                    } catch (_: TimeoutException) {
+                        if (System.nanoTime() - lastActivity.get() >= TimeUnit.SECONDS.toNanos(15)) break
+                    }
+                }
+            } else {
+                download.get()
+            }
         } catch (_: Exception) {
             if (!connected) runCatching { sendConnectError(clientOut) }
         } finally {
@@ -465,7 +479,7 @@ class LocalSocksDnsMux(
         } catch (_: IOException) {}
     }
 
-    private fun relayStream(from: Socket, to: Socket, lastActivity: AtomicLong) {
+    private fun relayStream(from: Socket, to: Socket, lastActivity: AtomicLong, forwardFin: Boolean = true) {
         try {
             val input = from.getInputStream()
             val output = to.getOutputStream()
@@ -476,7 +490,7 @@ class LocalSocksDnsMux(
                     continue
                 }
                 if (n < 0) {
-                    to.shutdownOutput()
+                    if (forwardFin) to.shutdownOutput()
                     return
                 }
                 lastActivity.set(System.nanoTime())

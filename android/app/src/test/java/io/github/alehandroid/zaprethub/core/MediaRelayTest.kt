@@ -91,6 +91,43 @@ class MediaRelayTest {
         }
     }
 
+    @Test fun `client FIN does not discard a delayed response from an engine that closes both directions`() {
+        val payload = ByteArray(256 * 1024) { (it * 17).toByte() }
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            ServerSocket(0, 1, loopback).use { engine ->
+                val relay = LocalSocksDnsMux(0, engine.localPort, 0, dns, { false }, { false },
+                    upstreamClosesOnFin = true)
+                try {
+                    relay.start()
+                    val mock = worker.submit {
+                        engine.accept().use { socket ->
+                            val input = DataInputStream(socket.getInputStream())
+                            val output = socket.getOutputStream()
+                            socket.soTimeout = 3000
+                            input.readFully(ByteArray(3))
+                            output.write(byteArrayOf(5, 0))
+                            input.readFully(ByteArray(10))
+                            output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                            assertEquals(42, input.readUnsignedByte())
+                            socket.soTimeout = 200
+                            // Receiving FIN here would make the native engine drop the response.
+                            assertFailsWith<SocketTimeoutException> { input.read() }
+                            output.write(payload)
+                        }
+                    }
+                    Socket(loopback, relay.boundPort).use { client ->
+                        request(client, 1, 443)
+                        client.getOutputStream().write(42)
+                        client.shutdownOutput()
+                        assertContentEquals(payload, client.getInputStream().readBytes())
+                    }
+                    mock.get(3, TimeUnit.SECONDS)
+                } finally { relay.stop() }
+            }
+        } finally { worker.shutdownNow() }
+    }
+
     @Test fun `UDP carries complete datagrams through direct and upstream routes`() {
         val origin = mux()
         val tunnel = mux(origin.boundPort, allowDirect = false)
