@@ -31,10 +31,10 @@ jobs:
       - name: Publish single-file win-x64
         run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
 
-      - name: Launch the packaged EXE without a zapret core
+      - name: Check single-button startup and local installation
         shell: powershell
-        timeout-minutes: 2
-        run: .\tests\WindowsChecks\CheckPublished.ps1 -Executable publish_out\ZapretHub.exe
+        timeout-minutes: 3
+        run: .\tests\WindowsChecks\CheckPublished.ps1 -Executable publish_out\ZapretHub.exe -TestInstall
 
       - name: Upload ZapretHub.exe artifact
         uses: actions/upload-artifact@v4

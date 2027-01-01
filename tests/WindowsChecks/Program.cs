@@ -61,6 +61,7 @@ internal static class Program
             });
             if (dir.GetFiles().Length != 1) throw new Exception("Temporary files left behind");
             CheckListPaths(dir.FullName);
+            CheckFirstRunAsync(dir.FullName).GetAwaiter().GetResult();
         }
         finally { dir.Delete(recursive: true); }
 
@@ -76,6 +77,60 @@ internal static class Program
         return after.Heap - before.Heap < 1024 * 1024 && after.Handles - before.Handles < 16
             && after.Gdi <= before.Gdi + 2 && after.User <= before.User + 2
             && domains.SequenceEqual(["example.org", "example.net"]) ? 0 : 1;
+    }
+
+    private static async Task CheckFirstRunAsync(string root)
+    {
+        var target = Path.Combine(root, "Program Files", "ZapretHub", "zapret");
+        var parent = Path.GetDirectoryName(target)!;
+        try
+        {
+            await ZapretUpdaterService.PrepareFirstRunCoreAsync(target,
+                (file, token) => File.WriteAllTextAsync(file, "bad archive", token), default);
+            throw new Exception("Unverified download was accepted");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            await ZapretUpdaterService.PrepareFirstRunCoreAsync(target,
+                (_, _) => throw new OperationCanceledException(), default);
+            throw new Exception("Interrupted download was accepted");
+        }
+        catch (OperationCanceledException) { }
+        if (Directory.EnumerateFileSystemEntries(parent).Any())
+            throw new Exception("Failed first run left files behind");
+
+        // Optional integration test with the real release. Never run the driver or touch services.
+        var zip = Environment.GetEnvironmentVariable("ZAPRETHUB_TEST_CORE_ZIP");
+        if (!string.IsNullOrEmpty(zip))
+        {
+            var attempts = 0;
+            var installed = await ZapretUpdaterService.PrepareFirstRunCoreAsync(target, (file, _) =>
+            {
+                if (++attempts == 1)
+                {
+                    File.WriteAllText(file, "partial");
+                    throw new System.Net.Http.HttpRequestException("Temporary download interruption");
+                }
+                File.Copy(zip, file);
+                return Task.CompletedTask;
+            }, default);
+            if (attempts != 2) throw new Exception("Unexpected first-run retry count");
+            if (installed != target || !ConfigService.HasZapretCore(target) ||
+                !File.Exists(Path.Combine(target, "lists", "ipset-all.txt")) ||
+                !File.Exists(Path.Combine(target, "bin", "ACTIVE_GAME_UDP.bin")))
+                throw new Exception("Incomplete first run");
+            Console.WriteLine("Official archive validated and installed in isolated directory");
+        }
+        else
+        {
+            Directory.CreateDirectory(Path.Combine(target, "bin"));
+            File.WriteAllText(Path.Combine(target, "bin", "winws2.exe"), "existing");
+        }
+        var again = await ZapretUpdaterService.PrepareFirstRunCoreAsync(target,
+            (_, _) => throw new Exception("Repeated download"), default);
+        if (again != target) throw new Exception("Did not reuse installation");
+        Console.WriteLine("First run rejection, cleanup and offline reuse passed");
     }
 
     private static void CheckListPaths(string root)
@@ -134,6 +189,20 @@ internal static class Program
                 if (lists.SelectedIndex != 0 || !lists.IsEnabled) throw new Exception("Portable list editor unavailable");
                 var mode = typeof(ZapretHub.MainWindow).GetMethod("ApplyUiMode",
                     BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action<bool, bool>>(window);
+                mode(true, false);
+                var simple = (System.Windows.Controls.Grid)window.FindName("SimpleRoot");
+                var visual = typeof(ZapretHub.MainWindow).GetMethod("SetSimplePowerVisual",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action<bool, string, string, string?>>(window);
+                var power = (System.Windows.Controls.Button)window.FindName("BtnSimplePower");
+                foreach (var active in new[] { false, true })
+                {
+                    visual(active, active ? "Подключено" : "Не подключено", "", null);
+                    if (System.Windows.Automation.AutomationProperties.GetName(power) != (active ? "Выключить" : "Включить"))
+                        throw new Exception("Unexpected power action");
+                }
+                if (simple.Visibility != System.Windows.Visibility.Visible ||
+                    window.FindName("BtnSimpleInstall") is not System.Windows.Documents.Hyperlink)
+                    throw new Exception("Single-click install missing");
                 for (int i = 0; i < 500; i++)
                 {
                     mode(i % 2 == 0, false);

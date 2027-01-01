@@ -127,6 +127,67 @@ public static class ZapretUpdaterService
         return result;
     }
 
+    // Bootstrap a complete, known release. The update path intentionally skips files
+    // such as ACTIVE_*.bin and ipset-all.txt that a new installation needs.
+    private const string FirstRunUrl = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip";
+    private const string FirstRunHash = "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70";
+
+    public static Task<string> EnsureFirstRunCoreAsync(CancellationToken ct) =>
+        PrepareFirstRunCoreAsync(ConfigService.ManagedZapretDir,
+            (path, token) => NetworkHelpers.DownloadHttpsOnlyFileAsync(SharedClient, FirstRunUrl, path, 12 * 1024 * 1024, token), ct);
+
+    internal static async Task<string> PrepareFirstRunCoreAsync(string target,
+        Func<string, CancellationToken, Task> download, CancellationToken ct)
+    {
+        if (ConfigService.HasZapretCore(target)) return target;
+        var parent = Path.GetDirectoryName(target)!;
+        Directory.CreateDirectory(parent);
+        // Keep an incomplete previous installation intact, including user lists.
+        if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+        {
+            target = Path.Combine(parent, "zapret-2.0.0");
+            if (ConfigService.HasZapretCore(target)) return target;
+        }
+        var staging = Path.Combine(parent, $".setup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(75));
+            var zip = Path.Combine(staging, "package.zip");
+            try
+            {
+                await download(zip, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!timeout.IsCancellationRequested &&
+                                       ex is HttpRequestException or TaskCanceledException)
+            {
+                // A short-lived connection failure should not require another click.
+                File.Delete(zip);
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token).ConfigureAwait(false);
+                await download(zip, timeout.Token).ConfigureAwait(false);
+            }
+            if (!FirstRunHash.Equals(SafeZip.ComputeSha256(zip), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Проверка загруженных файлов не пройдена.");
+            var unpacked = Path.Combine(staging, "files");
+            SafeZip.ExtractSafely(zip, unpacked, 64 * 1024 * 1024);
+            var payload = FindPayloadRoot(unpacked) ?? throw new InvalidDataException("Архив неполный.");
+            foreach (var file in new[] { @"bin\WinDivert.dll", @"bin\WinDivert64.sys", @"bin\cygwin1.dll",
+                                         @"lua\zapret-lib.lua", @"lists\list-general.txt", "general (EXP).bat" })
+                if (!File.Exists(Path.Combine(payload, file))) throw new InvalidDataException($"Нет файла {file}.");
+            ZapretServiceManager.BuildWinws2Args(payload, Path.Combine(payload, "general (EXP).bat"));
+            ct.ThrowIfCancellationRequested();
+            if (ConfigService.HasZapretCore(target)) return target;
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: false);
+            Directory.Move(payload, target);
+            return target;
+        }
+        finally
+        {
+            try { Directory.Delete(staging, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     public static async Task<(bool Ok, string Message)> UpdateZapretFromLocalZipAsync(
         string zapretDir,
         string localZipPath,

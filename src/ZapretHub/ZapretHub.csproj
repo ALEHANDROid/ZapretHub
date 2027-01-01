@@ -17,11 +17,12 @@
     <DebugType>none</DebugType>
     <AssemblyName>ZapretHub</AssemblyName>
     <RootNamespace>ZapretHub</RootNamespace>
-    <Version>1.7.3</Version>
+    <Version>1.7.4</Version>
     <Authors>ZapretHub</Authors>
-    <Description>Лёгкий автономный центр обхода блокировок для Windows</Description>
+    <Description>Управление сетевыми профилями для Windows</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="WindowsChecks" />
     <Resource Include="Assets\ZapretHub.ico" />
   </ItemGroup>
 </Project>

@@ -16,13 +16,13 @@
 
 | Платформа | Сборка | Файлы |
 |---|---|---|
-| Windows 10 и 11, x64 | 1.7.3 | [EXE](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub.exe) · [ZIP](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Portable.zip) |
-| Android 10 и новее | 1.7.3 | [Универсальный APK](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android.apk) · [APK для ARM64](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android-arm64-v8a.apk) |
+| Windows 10 и 11, x64 | 1.7.4 | [EXE](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub.exe) · [ZIP](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Portable.zip) |
+| Android 10 и новее | 1.7.4 | [Универсальный APK](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android.apk) · [APK для ARM64](https://github.com/ALEHANDROid/ZapretHub/releases/latest/download/ZapretHub-Android-arm64-v8a.apk) |
 
 [Все выпуски](https://github.com/ALEHANDROid/ZapretHub/releases) · [Состав и контрольные суммы](https://github.com/ALEHANDROid/ZapretHub/releases/latest)
 
 > [!IMPORTANT]
-> **Windows.** ZIP содержит тот же EXE со встроенной средой .NET. Для работы с zapret2 нужна отдельная папка с ядром. При обновлении сохраните папки сетевых компонентов и настройки.
+> **Windows.** ZIP содержит тот же EXE со встроенной средой .NET. При первом включении ZapretHub автоматически скачает [zapret2](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) и сверит SHA-256, если компоненты ещё не установлены. При обновлении сохраните папки сетевых компонентов и настройки.
 >
 > **Android.** С версии 1.7.2 APK подписаны постоянным ключом. Для большинства устройств подойдёт универсальная сборка. Если Android отклоняет обновление старого APK из-за другой подписи, сохраните настройки и удалите старую версию. Отдельно установленный Debug можно оставить выключенным.
 
@@ -30,14 +30,14 @@
 
 <table>
 <tr>
-<td width="35%" align="center"><img src="docs/images/00-first-run.png" width="270" alt="Первый запуск ZapretHub без папки zapret2"></td>
+<td width="35%" align="center"><img src="docs/images/00-first-run.png" width="270" alt="Простой режим ZapretHub с одной кнопкой"></td>
 <td valign="top">
 
 ### Windows
 
-1. Сохраните EXE в отдельную папку, запустите и подтвердите запрос прав администратора.
-2. Если появится «Настройка zapret2», распакуйте [архив ядра](https://github.com/Flowseal/zapret-discord-youtube/releases/latest). Нажмите **Выбрать папку** и укажите каталог, в котором находится <code>bin\winws2.exe</code>.
-3. В простом режиме нажмите **Включить**. Для проверки DNS, стратегий и исключений откройте **Расширенный**.
+1. Откройте **ZapretHub.exe** и подтвердите запрос Windows.
+2. Нажмите **Включить**. Для первой настройки нужен интернет (около 2 МБ). Чтобы отключиться, нажмите ту же кнопку.
+3. Для ярлыков на рабочем столе и в меню «Пуск» выберите **Установить на компьютер**. Настройки доступны через **… → Расширенный режим**.
 
 ### Android
 
@@ -80,7 +80,7 @@ dotnet run --project tests/WindowsChecks -c Release
 dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
-[Тесты Windows](tests/WindowsChecks/Program.cs) проверяют память, системные ресурсы, настройки и переключение режимов WPF. На чистом профиле CI [запускает готовый EXE](tests/WindowsChecks/CheckPublished.ps1) без ядра и проверяет доступность главной кнопки. [Android CI](.github/workflows/android.yml) проверяет передачу данных, собирает нативные модули, запускает тесты на JVM и эмуляторе и выполняет Lint.
+[Тесты Windows](tests/WindowsChecks/Program.cs) проверяют память, системные ресурсы, настройки и переключение режимов WPF. На чистом профиле CI [запускает готовый EXE](tests/WindowsChecks/CheckPublished.ps1) без ядра, нажимает ссылку установки и проверяет ярлыки и запуск установленной копии. [Android CI](.github/workflows/android.yml) проверяет передачу данных, собирает нативные модули, запускает тесты на JVM и эмуляторе и выполняет Lint.
 
 Обе платформы используют общий тег версии. [Стабильная публикация](.github/workflows/release.yml) требует подписанных APK. [Предварительная публикация](.github/workflows/joint-preview.yml) проверяет, что сборки Windows и Android получены из одного коммита.
 

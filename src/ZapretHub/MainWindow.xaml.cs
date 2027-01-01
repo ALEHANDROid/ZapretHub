@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private WinForms.NotifyIcon? _trayIcon;
     private readonly Dictionary<ActiveMode, Drawing.Icon> _trayIcons = new();
     private bool _exiting;
+    private readonly CancellationTokenSource _lifetime = new();
     private ActiveMode _currentMode = ActiveMode.Off;
     private string _loadedListFile = "";
     private bool _isInitialized;
@@ -72,7 +73,6 @@ public partial class MainWindow : Window
         {
             if (_exiting) return;
             if (TxtKickBypassStatus != null) TxtKickBypassStatus.Text = status;
-            if (_settings.SimpleMode) UpdateGeoOverview();
         });
         App.ShowWindowRequested += ShowFromTray;
         App.ExitRequested += _exitRequestedHandler;
@@ -83,10 +83,10 @@ public partial class MainWindow : Window
             if (_exiting) return;
             BarTorBootstrap.Value = pct;
             TxtTorStatus.Text = text;
-            if (_settings.SimpleMode && _torService.IsRunning)
+            if (_settings.SimpleMode && BtnSimplePower.IsEnabled && _torService.IsRunning)
             {
                 TxtSimpleSubline.Text = pct >= 100
-                    ? $"Резервный канал активен (прокси 127.0.0.1:{_settings.TorHttpPort})"
+                    ? "Можно свернуть окно"
                     : $"Подключаю резервный канал ({pct}%)...";
             }
         });
@@ -118,7 +118,11 @@ public partial class MainWindow : Window
                 ApplyUiMode(_settings.SimpleMode, save: false);
                 if (_settings.SimpleMode)
                 {
-                    await RefreshSimpleAsync(runProbes: true);
+                    if (RefreshSimple() && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning &&
+                        !_torService.IsRunning && !PsiphonService.IsRunning && HasCore)
+                    {
+                        _ = AutoEnsureKickBypassAsync();
+                    }
                 }
                 else
                 {
@@ -140,7 +144,8 @@ public partial class MainWindow : Window
                 {
                     _ = CheckAppUpdatesBackgroundAsync();
                 }
-                if (_settings.AutoGameUdpTunnel && !GameTunnelService.IsRunning)
+                if (_settings.AutoGameUdpTunnel && !GameTunnelService.IsRunning &&
+                    (!_settings.SimpleMode || BtnSimplePower.Tag as string == "on"))
                 {
                     _ = EnsureAutoGameTunnelIfGamesFoundAsync();
                 }
@@ -170,8 +175,8 @@ public partial class MainWindow : Window
         ChkMinToTray.IsChecked = _settings.MinimizeToTray;
         ChkStartMin.IsChecked = _settings.StartMinimized;
         var isInstalled = InstallService.IsInstalled;
-        BtnSimpleInstall.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
-        TxtSimpleInstallSep.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
+        SimpleInstall.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
+        SimpleInstalled.Visibility = isInstalled ? Visibility.Visible : Visibility.Collapsed;
         BtnAdvInstallPc.Visibility = isInstalled ? Visibility.Collapsed : Visibility.Visible;
         BtnAdvUninstallPc.Visibility = isInstalled ? Visibility.Visible : Visibility.Collapsed;
         ChkHubAutoCheck.IsChecked = _settings.AutoCheckZapretUpdates;
@@ -224,7 +229,7 @@ public partial class MainWindow : Window
         BtnChooseCore.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
         TxtHeaderSub.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         TxtZapretDir.Text = available ? _settings.ZapretDir : "Выберите папку с файлом bin\\winws2.exe";
-        BtnSimpleFix.Content = available ? "Автонастройка соединения" : "Скачать zapret2 с GitHub ↗";
+
         PageLists.IsEnabled = PageStrategies.IsEnabled = CoreSettings.IsEnabled = available;
         BtnUpdateIpsetOnline.IsEnabled = available;
         if (!available)
@@ -263,7 +268,17 @@ public partial class MainWindow : Window
         var menu = new WinForms.ContextMenuStrip();
         menu.Items.Add("Открыть ZapretHub", null, (_, _) => ShowFromTray());
         menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add("Режим: Только zapret2", null, async (_, _) => await RunTrayActionAsync(() => SwitchToZapretOnlyAsync()));
+        menu.Items.Add("Режим: Только zapret2", null, async (_, _) => await RunTrayActionAsync(async () =>
+        {
+            if (_settings.SimpleMode && !HasCore)
+            {
+                ShowFromTray();
+                if (!SimpleActive(ZapretServiceManager.GetStatus(_settings.ZapretDir)))
+                    await ToggleSimpleAsync();
+                return;
+            }
+            await SwitchToZapretOnlyAsync();
+        }));
         menu.Items.Add("Режим: Гибрид (DPI + Proxy)", null, async (_, _) => await RunTrayActionAsync(SwitchToHybridAsync));
         menu.Items.Add("Режим: Полный VPN (WARP)", null, async (_, _) => await RunTrayActionAsync(SwitchToFullVpnAsync));
         menu.Items.Add("🆘 Каскад спасения", null, (_, _) =>
@@ -278,7 +293,7 @@ public partial class MainWindow : Window
                     BtnRunCascade_Click(this, new RoutedEventArgs());
             });
         });
-        menu.Items.Add("Выключить обход", null, async (_, _) => await RunTrayActionAsync(SwitchToOffAsync));
+        menu.Items.Add("Выключить обход", null, async (_, _) => await RunTrayActionAsync(() => SwitchToOffAsync()));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Выход", null, (_, _) => ExitApp());
 
@@ -293,6 +308,7 @@ public partial class MainWindow : Window
             if (_exiting) return;
             Show();
             WindowState = WindowState.Normal;
+            if (_settings.SimpleMode && BtnSimplePower.IsEnabled) RefreshSimple();
             Activate();
         });
     }
@@ -301,6 +317,8 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
         try
         {
             App.ShowWindowRequested -= ShowFromTray;
@@ -344,20 +362,20 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        ApplyDarkTitleBar();
+        ApplyTitleBar();
     }
 
-    private void ApplyDarkTitleBar()
+    private void ApplyTitleBar()
     {
         try
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
-            int dark = 1;
+            int dark = _settings.SimpleMode ? 0 : 1;
             DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            int captionColor = 0x00170F0B; // #0B0F17 in BGR
+            int captionColor = _settings.SimpleMode ? 0x00FCF8F6 : 0x00170F0B; // #0B0F17 in BGR
             DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int)); // DWMWA_CAPTION_COLOR
-            int textColor = 0x00F9F5F1; // #F1F5F9 in BGR
+            int textColor = _settings.SimpleMode ? 0x00221C19 : 0x00F9F5F1; // #F1F5F9 in BGR
             DwmSetWindowAttribute(hwnd, 36, ref textColor, sizeof(int)); // DWMWA_TEXT_COLOR
         }
         catch { }
@@ -416,16 +434,17 @@ public partial class MainWindow : Window
     {
         _settings.SimpleMode = simple;
         if (save) ConfigService.Save(_settings);
+        ApplyTitleBar();
 
         if (simple)
         {
             AdvancedRoot.Visibility = Visibility.Collapsed;
             SimpleRoot.Visibility = Visibility.Visible;
             ResizeMode = ResizeMode.CanMinimize;
-            MinWidth = 450;
-            MinHeight = 700;
-            Width = 460;
-            Height = 720;
+            MinWidth = 360;
+            MinHeight = 400;
+            Width = Math.Min(420, SystemParameters.WorkArea.Width);
+            Height = Math.Min(550, SystemParameters.WorkArea.Height);
             Title = "ZapretHub";
         }
         else
@@ -456,151 +475,129 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void BtnToggleSimple_Click(object sender, RoutedEventArgs e)
+    private void BtnToggleSimple_Click(object sender, RoutedEventArgs e)
     {
         ApplyUiMode(true);
-        await RefreshSimpleAsync(runProbes: false);
+        RefreshSimple();
     }
 
-    private void SetSimplePowerVisual(string state, string label, string headline, string subline)
+    private void SetSimplePowerVisual(bool on, string headline, string detail, string? pending = null)
     {
-        var (ringFill, ringStroke) = state switch
-        {
-            "on" => ("#0D3326", "#10B981"),
-            "backup" => ("#26173B", "#A855F7"),
-            "busy" => ("#33260F", "#F59E0B"),
-            _ => ("#162033", "#334155")
-        };
-        PowerGlowRing.Fill = GetFrozenBrush(ringFill);
-        PowerGlowRing.Stroke = GetFrozenBrush(ringStroke);
-        BtnSimplePower.Tag = state;
-        BtnSimplePower.Foreground = GetFrozenBrush(state is "off" or "setup" ? "#92C9FF" : ringStroke);
-        TxtSimplePowerLabel.Text = state switch
-        {
-            "on" or "backup" => "Отключить",
-            "off" => "Включить",
-            _ => label
-        };
+        BtnSimplePower.Tag = on ? "on" : "off";
+        TxtSimplePowerLabel.Text = pending ?? (on ? "Выключить" : "Включить");
+        PowerSpinner.Visibility = pending != null ? Visibility.Visible : Visibility.Collapsed;
+        PowerSymbol.Visibility = pending == null ? Visibility.Visible : Visibility.Collapsed;
         TxtSimpleHeadline.Text = headline;
-        TxtSimpleSubline.Text = subline;
+        TxtSimpleSubline.Text = detail;
         System.Windows.Automation.AutomationProperties.SetName(BtnSimplePower, TxtSimplePowerLabel.Text);
     }
 
-    private static void SetPill(System.Windows.Shapes.Ellipse dot, TextBlock txt, int ok, int total)
+    private void SetSimpleBusy(bool busy)
     {
-        if (total == 0)
+        BtnSimplePower.IsEnabled = BtnSimpleInstall.IsEnabled = SimpleMenu.IsEnabled = !busy;
+        if (_trayIcon?.ContextMenuStrip is { } menu)
+            menu.Enabled = !busy;
+    }
+
+    private static bool ServiceActive(ZapretStatus status) =>
+        status.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || status.Winws2Pid.HasValue;
+
+    private bool SimpleActive(ZapretStatus status) =>
+        ServiceActive(status) || _torService.IsRunning || PsiphonService.IsRunning ||
+        KickGeoBypassService.IsRunning || GameTunnelService.IsRunning || VpnHybridService.IsProxyCoreRunning ||
+        _currentMode == ActiveMode.FullVpn;
+
+    private bool RefreshSimple()
+    {
+        UpdateCoreControls();
+        var status = ZapretServiceManager.GetStatus(_settings.ZapretDir);
+        var on = SimpleActive(status);
+        SetSimplePowerVisual(on, on ? "Подключено" : "Не подключено",
+            on ? "Можно свернуть окно" : HasCore ? "Всё готово к подключению" : "Настроим всё автоматически");
+        UpdateTrayColor(on ? ActiveMode.ZapretOnly : ActiveMode.Off, on ? "ZapretHub включён" : "ZapretHub выключен");
+        return on;
+    }
+
+    private async Task EnsureSimpleCoreAsync()
+    {
+        if (HasCore) return;
+        SetSimplePowerVisual(false, "Первая настройка", "Загружаем и проверяем файлы (2 МБ)…", "Подготовка");
+        var dir = await ZapretUpdaterService.EnsureFirstRunCoreAsync(_lifetime.Token);
+        _settings.ZapretDir = dir;
+        ConfigService.Save(_settings);
+        UpdateCoreControls();
+    }
+
+    private async void BtnSimplePower_Click(object sender, RoutedEventArgs e) => await ToggleSimpleAsync();
+
+    private async Task ToggleSimpleAsync()
+    {
+        if (!BtnSimplePower.IsEnabled || !EnsureAdminForAction()) return;
+        SetSimpleBusy(true);
+        var stopping = false;
+        try
         {
-            dot.Fill = GetFrozenBrush(100, 116, 139);
-            txt.Text = "—";
-            txt.Foreground = GetFrozenBrush(148, 163, 184);
-            return;
+            stopping = SimpleActive(ZapretServiceManager.GetStatus(_settings.ZapretDir));
+            if (stopping)
+            {
+                SetSimplePowerVisual(true, "Отключение", "Останавливаем подключение…", "Отключаем");
+                _kickAutoStartAttempted = false;
+                await SwitchToOffAsync(refreshAfter: false);
+            }
+            else
+            {
+                await EnsureSimpleCoreAsync();
+                SetSimplePowerVisual(false, "Подключение", "Настраиваем соединение…", "Включаем");
+                var dir = _settings.ZapretDir;
+                var progress = new Progress<string>(Log);
+                var (changed, _) = await Task.Run(() =>
+                    RescueCascadeService.EnsureGoldenProfileAsync(dir, progress, _lifetime.Token));
+                if (_exiting) return;
+                await SwitchToZapretOnlyAsync(refreshAfter: false, applyProfile: changed);
+                if (ServiceActive(ZapretServiceManager.GetStatus(dir)))
+                {
+                    if (_settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning)
+                        await AutoEnsureKickBypassAsync();
+                    if (_settings.AutoGameUdpTunnel && !GameTunnelService.IsRunning)
+                    {
+                        _gameTunnelAutoAttempted = false;
+                        await EnsureAutoGameTunnelIfGamesFoundAsync();
+                    }
+                }
+            }
+
+            if (!_exiting && RefreshSimple() == stopping)
+                ShowSimpleFailure(stopping);
         }
-        if (ok == total)
+        catch (Exception ex)
         {
-            dot.Fill = GetFrozenBrush(16, 185, 129);
-            txt.Text = "Работает";
-            txt.Foreground = GetFrozenBrush(110, 231, 183);
+            if (_exiting) return;
+            Log(ex.Message);
+            var active = SimpleActive(ZapretServiceManager.GetStatus(_settings.ZapretDir));
+            if (active == stopping) ShowSimpleFailure(stopping, ex);
+            else RefreshSimple();
         }
-        else if (ok > 0)
+        finally
         {
-            dot.Fill = GetFrozenBrush(245, 158, 11);
-            txt.Text = $"{ok} из {total}";
-            txt.Foreground = GetFrozenBrush(252, 211, 77);
-        }
-        else
-        {
-            dot.Fill = GetFrozenBrush(244, 63, 94);
-            txt.Text = "Не отвечает";
-            txt.Foreground = GetFrozenBrush(253, 164, 175);
+            if (!_exiting) SetSimpleBusy(false);
         }
     }
 
-    private async Task RefreshSimpleAsync(bool runProbes)
+    private void ShowSimpleFailure(bool stopping, Exception? error = null)
     {
-        UpdateCoreControls();
-        var st = ZapretServiceManager.GetStatus(_settings.ZapretDir);
-        var zapretOn = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || st.Winws2Pid.HasValue;
-        if (HasCore && zapretOn && st.IsAdmin && (ZapretServiceManager.IsWinDivertStale(_settings.ZapretDir) || ZapretServiceManager.IsZapretServiceStale(_settings.ZapretDir)))
+        var hint = error switch
         {
-            TxtSimpleFooter.Text = "Перепривязываю службы zapret и WinDivert к текущей папке...";
-            var strat = (string.IsNullOrWhiteSpace(st.StrategyName) || st.StrategyName == "—") ? "general (EXP)" : st.StrategyName;
-            var bat = Path.Combine(_settings.ZapretDir, strat + ".bat");
-            if (!File.Exists(bat)) bat = Path.Combine(_settings.ZapretDir, "general (EXP).bat");
-            if (File.Exists(bat))
-            {
-                await ZapretServiceManager.InstallOrReinstallServiceAsync(_settings.ZapretDir, bat);
-                st = ZapretServiceManager.GetStatus(_settings.ZapretDir);
-                zapretOn = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || st.Winws2Pid.HasValue;
-            }
-        }
-        var torOn = _torService.IsRunning;
-        var psiphonOn = PsiphonService.IsRunning;
-        var geoRegionOn = KickGeoBypassService.IsRunning && KickGeoBypassService.HasNonRuEgress;
-
-        OverviewDpi.Text = zapretOn ? "Включён" : "Выключен";
-        UpdateGeoOverview();
-        OverviewGame.Text = GameTunnelService.IsRunning ? "Запущен" : "Выключен";
-        if (geoRegionOn)
-        {
-            var loc = KickGeoBypassService.EgressLocation;
-            SetSimplePowerVisual("backup", $"РЕГИОН: {loc}", $"Смена региона активна ({loc})", "Для выбранных сайтов");
-            BtnSimpleBackup.Content = $"⏹  Выключить смену региона ({loc})";
-            UpdateTrayColor(ActiveMode.Hybrid, $"ZapretHub: Смена региона ({loc})");
-        }
-        else if (psiphonOn)
-        {
-            SetSimplePowerVisual("backup", "РЕГИОН ВКЛ.", "Смена региона активна", "Клиент Psiphon запущен");
-            BtnSimpleBackup.Content = "⏹  Выключить смену региона";
-            UpdateTrayColor(ActiveMode.Hybrid, "ZapretHub: Psiphon (смена региона)");
-        }
-        else if (torOn)
-        {
-            SetSimplePowerVisual("backup", "РЕЗЕРВ ВКЛ.", "Резервный канал активен", $"Трафик защищён • прокси 127.0.0.1:{_settings.TorHttpPort}");
-            BtnSimpleBackup.Content = "⏹  Выключить резервный канал";
-            UpdateTrayColor(ActiveMode.Hybrid, "ZapretHub: Резервный канал Tor");
-        }
-        else if (zapretOn)
-        {
-            SetSimplePowerVisual("on", "РАБОТАЕТ", "Подключено", "Автоматический режим");
-            BtnSimpleBackup.Content = "Смена региона";
-            UpdateTrayColor(ActiveMode.ZapretOnly, "ZapretHub: Активен");
-        }
-        else
-        {
-            if (HasCore)
-                SetSimplePowerVisual("off", "ВКЛЮЧИТЬ", "Не подключено", "Автоматический режим");
-            else
-                SetSimplePowerVisual("setup", "Выбрать папку", "Настройка zapret2",
-                    @"Распакуйте архив и выберите папку с файлом bin\winws2.exe");
-            BtnSimpleBackup.Content = "Смена региона";
-            UpdateTrayColor(ActiveMode.Off, "ZapretHub: Выключено");
-        }
-
-        if (runProbes)
-        {
-            TxtStatusMedia.Text = "Проверка...";
-            TxtStatusGames.Text = "Проверка...";
-            TxtStatusSites.Text = "Проверка...";
-            TxtSimpleFooter.Text = "Проверяю соединение...";
-            var (mOk, mTot, gOk, gTot, sOk, sTot) = await DiagnosticsService.RunSimpleStatusProbesAsync();
-            SetPill(DotMedia, TxtStatusMedia, mOk, mTot);
-            SetPill(DotGames, TxtStatusGames, gOk, gTot);
-            SetPill(DotSites, TxtStatusSites, sOk, sTot);
-            TxtSimpleFooter.Text = (mTot > 0 && gTot > 0 && sTot > 0 && mOk == mTot && gOk == gTot && sOk == sTot)
-                ? $"Проверки пройдены • обновлено в {DateTime.Now:HH:mm}"
-                : $"Проверено в {DateTime.Now:HH:mm} • видео {mOk}/{mTot}, игры {gOk}/{gTot}, сайты {sOk}/{sTot}";
-            if (HasCore) _ = ScanGamesForSimpleBannerAsync();
-            if (zapretOn && _settings.AutoKickGeoBypass && !KickGeoBypassService.IsRunning && !psiphonOn && !torOn &&
-                !_kickAutoStartAttempted && !_kickAutoStartInFlight && !string.IsNullOrEmpty(PsiphonService.FindPsiphonExe(_settings.PsiphonPath)))
-            {
-                _ = AutoEnsureKickBypassAsync();
-            }
-        }
+            UnauthorizedAccessException => "Запустите приложение от имени администратора.",
+            InvalidDataException => "Не удалось проверить файлы. Повторите попытку.",
+            _ when !HasCore => "Проверьте интернет и нажмите «Включить» ещё раз.",
+            _ => "Попробуйте ещё раз. Если не поможет, откройте «Ещё» → «Скопировать отчёт»."
+        };
+        SetSimplePowerVisual(stopping, stopping ? "Не удалось отключить" : "Не удалось включить", hint);
     }
 
     private async Task AutoEnsureKickBypassAsync()
     {
-        if (_kickAutoStartInFlight) return;
+        if (_kickAutoStartInFlight || (!PsiphonCoreService.IsConfigured && string.IsNullOrEmpty(UsqueService.FindUsqueExe()))) return;
         _kickAutoStartAttempted = true;
         _kickAutoStartInFlight = true;
         try
@@ -608,9 +605,8 @@ public partial class MainWindow : Window
             var prog = new Progress<string>(msg =>
             {
                 TxtKickBypassStatus.Text = msg;
-                if (_settings.SimpleMode) TxtSimpleFooter.Text = msg;
             });
-            var (ok, msg) = await KickGeoBypassService.StartAsync(
+            var (_, msg) = await KickGeoBypassService.StartAsync(
                 _settings.PsiphonPath,
                 prog,
                 default,
@@ -620,11 +616,7 @@ public partial class MainWindow : Window
                 allowGuiPsiphon: false,
                 autoPromoteOnKick: _settings.AutoPromoteGeoOnKick,
                 egressRegion: _settings.PsiphonEgressRegion);
-            if (_settings.SimpleMode)
-            {
-                UpdateGeoOverview();
-                TxtSimpleFooter.Text = ok ? "Маршрутизация для выбранных сайтов включена" : msg;
-            }
+            Log(msg);
         }
         catch (Exception ex)
         {
@@ -634,278 +626,6 @@ public partial class MainWindow : Window
         {
             _kickAutoStartInFlight = false;
         }
-    }
-
-    private async Task ScanGamesForSimpleBannerAsync()
-    {
-        try
-        {
-            var games = await GameScannerService.ScanAndCheckGamesAsync(_settings.ZapretDir);
-            _detectedGames = games;
-            GridGames.ItemsSource = games;
-            var problematic = games.Where(g => g.NeedsFix || g.NeedsDns || g.NeedsVpn).ToList();
-            if (problematic.Count > 0)
-            {
-                var names = string.Join(", ", problematic.Take(3).Select(g => g.Name));
-                if (problematic.Count > 3) names += $" и ещё {problematic.Count - 3}";
-                var needVpnOnly = problematic.All(g => g.NeedsVpn && !g.NeedsFix && !g.NeedsDns);
-                var needDnsOnly = problematic.All(g => g.NeedsDns);
-                TxtSimpleGameBanner.Text = needVpnOnly
-                    ? $"Игры ограничены по IP ({names}). Нажмите «Смена региона»."
-                    : needDnsOnly
-                        ? $"{names}: нужен защищённый DNS (DoH)"
-                        : $"Нужен обход для игр: {names}";
-                SimpleGameBanner.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                SimpleGameBanner.Visibility = Visibility.Collapsed;
-            }
-        }
-        catch { }
-    }
-
-    private async void BtnSimpleFixGames_Click(object sender, RoutedEventArgs e)
-    {
-        var toFix = _detectedGames.Where(g => g.NeedsFix || g.NeedsDns).ToList();
-        if (toFix.Count == 0)
-        {
-            BtnSimpleBackup_Click(sender, e);
-            return;
-        }
-        if (!EnsureAdminForAction()) return;
-        BtnSimplePower.IsEnabled = false;
-        BtnSimpleFix.IsEnabled = false;
-        try
-        {
-            var prog = new Progress<string>(msg => TxtSimpleFooter.Text = msg);
-            var (_, msg) = await GameScannerService.FixGamesAsync(_settings.ZapretDir, toFix, prog);
-            TxtSimpleFooter.Text = msg;
-            await RefreshSimpleAsync(runProbes: true);
-        }
-        finally
-        {
-            BtnSimplePower.IsEnabled = true;
-            BtnSimpleFix.IsEnabled = true;
-        }
-    }
-
-    private async void BtnSimplePower_Click(object sender, RoutedEventArgs e)
-    {
-        var st = ZapretServiceManager.GetStatus(_settings.ZapretDir);
-        var zapretOn = st.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase) || st.Winws2Pid.HasValue;
-        var torOn = _torService.IsRunning;
-        var psiphonOn = PsiphonService.IsRunning;
-
-        if (!zapretOn && !torOn && !psiphonOn)
-        {
-            if (!HasCore)
-            {
-                await ChooseZapretDirAsync();
-                return;
-            }
-            if (!EnsureAdminForAction()) return;
-            BtnSimplePower.IsEnabled = false;
-            BtnSimpleFix.IsEnabled = false;
-            try
-            {
-                SetSimplePowerVisual("busy", "НАСТРОЙКА...", "Настраиваю подключение…", "DNS, стримы, игры и обход (пару секунд)");
-                var prog = new Progress<string>(msg => TxtSimpleFooter.Text = msg);
-                var (profileChanged, _) = await RescueCascadeService.EnsureGoldenProfileAsync(_settings.ZapretDir, prog);
-                if (profileChanged ||
-                    ZapretServiceManager.IsWinDivertStale(_settings.ZapretDir) ||
-                    ZapretServiceManager.IsZapretServiceStale(_settings.ZapretDir))
-                {
-                    var exp = Path.Combine(_settings.ZapretDir, "general (EXP).bat");
-                    if (File.Exists(exp))
-                        await ZapretServiceManager.InstallOrReinstallServiceAsync(_settings.ZapretDir, exp);
-                }
-                _kickAutoStartAttempted = false;
-                await SwitchToZapretOnlyAsync(refreshAfter: false);
-                if (_settings.AutoKickGeoBypass)
-                {
-                    _kickAutoStartAttempted = true;
-                    _kickAutoStartInFlight = true;
-                    try
-                    {
-                        SetSimplePowerVisual("busy", "GEO...", "Подключаю Smart Geo-Bypass...", "Тихий WARP HTTP/2 (без открытия браузера)");
-                        var (kickOk, kickMsg) = await KickGeoBypassService.StartAsync(
-                            _settings.PsiphonPath,
-                            prog,
-                            default,
-                            _settings.GeoBypassDomains,
-                            _settings.ChainPsiphonViaWarpProxy,
-                            _settings.WarpProxyPort,
-                            allowGuiPsiphon: false,
-                            autoPromoteOnKick: _settings.AutoPromoteGeoOnKick,
-                            egressRegion: _settings.PsiphonEgressRegion);
-                        if (!kickOk) Log(kickMsg);
-                    }
-                    finally { _kickAutoStartInFlight = false; }
-                }
-                if (_settings.AutoGameUdpTunnel && !GameTunnelService.IsRunning)
-                {
-                    _gameTunnelAutoAttempted = false;
-                    _ = EnsureAutoGameTunnelIfGamesFoundAsync();
-                }
-                await RefreshSimpleAsync(runProbes: true);
-            }
-            finally
-            {
-                BtnSimplePower.IsEnabled = true;
-                BtnSimpleFix.IsEnabled = true;
-            }
-        }
-        else
-        {
-            if (zapretOn && !EnsureAdminForAction()) return;
-            BtnSimplePower.IsEnabled = false;
-            try
-            {
-                SetSimplePowerVisual("busy", "СТОП...", "Выключаю защиту...", "");
-                _kickAutoStartAttempted = false;
-                VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
-                _torService.Stop();
-                GameTunnelService.Stop();
-                KickGeoBypassService.Stop();
-                PsiphonCoreService.Stop();
-                UsqueService.Stop();
-                PsiphonService.Stop();
-                if (zapretOn) await ZapretServiceManager.StopServiceAsync();
-                await RefreshSimpleAsync(runProbes: false);
-                TxtSimpleFooter.Text = "Не подключено.";
-            }
-            finally { BtnSimplePower.IsEnabled = true; }
-        }
-    }
-
-    private async void BtnSimpleFix_Click(object sender, RoutedEventArgs e)
-    {
-        if (!HasCore)
-        {
-            try
-            {
-                using var browser = Process.Start(new ProcessStartInfo(
-                    "https://github.com/Flowseal/zapret-discord-youtube/releases/latest") { UseShellExecute = true });
-            }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Скачать zapret2"); }
-            return;
-        }
-        if (!EnsureAdminForAction()) return;
-        BtnSimpleFix.IsEnabled = false;
-        BtnSimplePower.IsEnabled = false;
-        try
-        {
-            SetSimplePowerVisual("busy", "ЧИНИМ...", "Подбираю лучший режим...", "Не закрывайте окно (20–40 сек)");
-            var prog = new Progress<string>(line =>
-            {
-                TxtSimpleFooter.Text = line;
-                TxtFooterLog.Text = line;
-            });
-            var (_, summary) = await RescueCascadeService.RunCascadeAsync(
-                _settings, _torService, true, true, true, _settings.TorTransport, TxtTorBridges.Text, prog);
-            TxtSimpleFooter.Text = summary;
-            await RefreshSimpleAsync(runProbes: true);
-        }
-        finally
-        {
-            BtnSimpleFix.IsEnabled = true;
-            BtnSimplePower.IsEnabled = true;
-        }
-    }
-
-    private async void BtnSimpleBackup_Click(object sender, RoutedEventArgs e)
-    {
-        if (KickGeoBypassService.IsRunning && KickGeoBypassService.HasNonRuEgress)
-        {
-            _kickAutoStartAttempted = true;
-            KickGeoBypassService.Stop();
-            TxtSimpleFooter.Text = "Смена региона (Psiphon) выключена.";
-            await RefreshSimpleAsync(runProbes: false);
-            return;
-        }
-        if (PsiphonService.IsRunning)
-        {
-            PsiphonService.Stop();
-            TxtSimpleFooter.Text = "Psiphon выключен.";
-            await RefreshSimpleAsync(runProbes: false);
-            return;
-        }
-        if (_torService.IsRunning)
-        {
-            _torService.Stop();
-            TxtSimpleFooter.Text = "Резервный канал Tor выключен.";
-            await RefreshSimpleAsync(runProbes: false);
-            return;
-        }
-
-        // Hidden Smart Split-PAC Psiphon (zero Psiphon window; games/YouTube/Twitch/.ru stay DIRECT)
-        var psiphonExe = PsiphonService.FindPsiphonExe(_settings.PsiphonPath);
-        if (!string.IsNullOrEmpty(psiphonExe))
-        {
-            if (!ConfirmDesktopClient()) return;
-            BtnSimpleBackup.IsEnabled = false;
-            _kickAutoStartInFlight = true;
-            try
-            {
-                SetSimplePowerVisual("busy", "РЕГИОН...", "Подключаю смену региона...", "Запуск внешнего клиента");
-                var prog = new Progress<string>(msg =>
-                {
-                    TxtSimpleFooter.Text = msg;
-                    TxtKickBypassStatus.Text = msg;
-                });
-                var (ok, msg) = await KickGeoBypassService.StartAsync(
-                    _settings.PsiphonPath,
-                    prog,
-                    default,
-                    _settings.GeoBypassDomains,
-                    _settings.ChainPsiphonViaWarpProxy,
-                    _settings.WarpProxyPort,
-                    allowGuiPsiphon: true,
-                    autoPromoteOnKick: _settings.AutoPromoteGeoOnKick,
-                    egressRegion: _settings.PsiphonEgressRegion);
-                Log(msg);
-                if (ok)
-                {
-                    await RefreshSimpleAsync(runProbes: false);
-                    return;
-                }
-                if (string.IsNullOrEmpty(TorService.FindTorExe()))
-                {
-                    MessageBox.Show(msg, "Смена региона", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    await RefreshSimpleAsync(runProbes: false);
-                    return;
-                }
-                Log($"Скрытый Psiphon не подключился ({msg}) — пробую Tor...");
-            }
-            catch (Exception ex)
-            {
-                Log($"Скрытый Psiphon ошибка ({ex.Message}) — пробую Tor...");
-            }
-            finally
-            {
-                _kickAutoStartInFlight = false;
-                BtnSimpleBackup.IsEnabled = true;
-            }
-        }
-
-        try
-        {
-            var msg = _torService.Start(_settings.TorTransport, _settings.TorSocksPort, _settings.TorHttpPort, TxtTorBridges.Text, setSystemHttpProxy: true);
-            TxtSimpleFooter.Text = "Резервный канал Tor запускается (подождите 20–90 сек)...";
-            Log(msg);
-            await RefreshSimpleAsync(runProbes: false);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(ex.Message, "Смена региона", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-    private async void BtnSimpleRefresh_Click(object sender, RoutedEventArgs e)
-    {
-        if (!KickGeoBypassService.IsRunning) _kickAutoStartAttempted = false;
-        await RefreshSimpleAsync(runProbes: true);
     }
 
     private static Drawing.Icon CreateDotIcon(Drawing.Color fill)
@@ -941,7 +661,6 @@ public partial class MainWindow : Window
     {
         TxtFooterLog.Text = msg;
         TxtFooterTime.Text = DateTime.Now.ToString("HH:mm:ss");
-        if (TxtSimpleFooter != null) TxtSimpleFooter.Text = msg;
     }
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
@@ -1101,6 +820,7 @@ public partial class MainWindow : Window
             _ => "ZapretHub: Выключено"
         };
         UpdateTrayColor(_currentMode, tip);
+        if (_settings.SimpleMode && BtnSimplePower.IsEnabled) RefreshSimple();
         Log($"Статус обновлён: {tip}");
     }
 
@@ -1194,7 +914,7 @@ public partial class MainWindow : Window
     private async void BtnModeHybrid_Click(object sender, RoutedEventArgs e) => await SwitchToHybridAsync();
     private async void BtnModeVpn_Click(object sender, RoutedEventArgs e) => await SwitchToFullVpnAsync();
 
-    private async Task SwitchToOffAsync()
+    private async Task SwitchToOffAsync(bool refreshAfter = true)
     {
         if (!EnsureAdminForAction()) return;
         VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
@@ -1205,35 +925,37 @@ public partial class MainWindow : Window
         UsqueService.Stop();
         PsiphonService.Stop();
         await ZapretServiceManager.StopServiceAsync();
-        await VpnHybridService.WarpDisconnectAsync();
-        await RefreshAllAsync();
+        if (refreshAfter || _currentMode == ActiveMode.FullVpn)
+            await VpnHybridService.WarpDisconnectAsync();
+        _currentMode = ActiveMode.Off;
+        if (refreshAfter) await RefreshAllAsync();
         Log("Режим «Выключено» активирован.");
     }
 
-    private async Task SwitchToZapretOnlyAsync(bool refreshAfter = true)
+    private async Task SwitchToZapretOnlyAsync(bool refreshAfter = true, bool applyProfile = false)
     {
+        if (!EnsureAdminForAction()) return;
         if (!HasCore)
         {
-            await ChooseZapretDirAsync();
+            if (!_settings.SimpleMode) await ChooseZapretDirAsync();
             return;
         }
-        if (!EnsureAdminForAction()) return;
         VpnHybridService.StopHybridProxy(_settings.EnableSystemProxyInHybrid);
         await VpnHybridService.WarpDisconnectAsync();
         var st = ZapretServiceManager.GetStatus(_settings.ZapretDir);
         var needsRebind = ZapretServiceManager.IsWinDivertStale(_settings.ZapretDir) || ZapretServiceManager.IsZapretServiceStale(_settings.ZapretDir);
-        if (st.ServiceInstalled && !needsRebind)
-            await ZapretServiceManager.StartServiceAsync();
+        (bool Ok, string Log) result;
+        if (st.ServiceInstalled && !needsRebind && !applyProfile)
+            result = await ZapretServiceManager.StartServiceAsync();
         else
         {
             var exp = Path.Combine(_settings.ZapretDir, "general (EXP).bat");
-            var fallback = ZapretServiceManager.ListStrategies(_settings.ZapretDir).FirstOrDefault()?.FullPath;
-            var target = File.Exists(exp) ? exp : fallback;
-            if (target != null) await ZapretServiceManager.InstallOrReinstallServiceAsync(_settings.ZapretDir, target);
+            var target = File.Exists(exp) ? exp : ZapretServiceManager.ListStrategies(_settings.ZapretDir).FirstOrDefault()?.FullPath;
+            result = target == null ? (false, "Нет профиля для подключения.") :
+                await ZapretServiceManager.InstallOrReinstallServiceAsync(_settings.ZapretDir, target);
         }
-        if (refreshAfter)
-            await RefreshAllAsync();
-        Log("Режим «Только zapret2» активен.");
+        if (refreshAfter) await RefreshAllAsync();
+        Log(result.Ok ? "Режим «Только zapret2» активен." : result.Log);
     }
 
     private async Task SwitchToHybridAsync()
@@ -1338,19 +1060,12 @@ public partial class MainWindow : Window
             MessageBox.Show("Эта копия ZapretHub уже установлена в Program Files\\ZapretHub.", "Установка", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var autostart = sender == BtnAdvInstallPc
-            ? ChkAutostart.IsChecked == true
-            : ChkSimpleAutostart.IsChecked == true;
-        var msgText =
-            "Установить полноценную версию ZapretHub на ПК?\n\n" +
-            $"• Папка: {InstallService.DefaultInstallDir}\n" +
-            "• Настройки и ключи перенесутся в %LocalAppData%\\ZapretHub\\\n" +
-            "• Создадутся ярлыки в меню «Пуск» и на Рабочем столе\n" +
-            "• Добавится запись удаления в «Приложения и возможности»\n" +
-            "• Службы zapret / WinDivert автоматически перепривяжутся\n" +
-            $"• Автозапуск с Windows: {(autostart ? "включить" : "не включать")} (можно поменять в любой момент)\n\n" +
-            "После установки запустится установленная копия, а portable-окно закроется.";
-        if (MessageBox.Show(msgText, "Установка ZapretHub на ПК", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (!BtnSimpleInstall.IsEnabled) return;
+        // The user can click Install before the initial background query finishes.
+        var autostart = ChkAutostart.IsChecked == true;
+        if (InstallService.IsAlreadyInstalledOnPc &&
+            MessageBox.Show(this, "Заменить установленную копию ZapretHub? Настройки сохранятся.",
+                "Обновление приложения", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
         if (!ZapretServiceManager.IsAdministrator())
@@ -1367,16 +1082,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        BtnSimpleInstall.IsEnabled = false;
-        BtnSimpleInstall.Content = "⏳ Устанавливаю...";
+        SetSimpleBusy(true);
+        SetSimplePowerVisual(false, "Установка", "Создаём ярлыки на рабочем столе и в меню «Пуск»…", "Установка");
         BtnAdvInstallPc.IsEnabled = false;
         try
         {
-            var prog = new Progress<string>(msg =>
-            {
-                TxtSimpleFooter.Text = msg;
-                Log(msg);
-            });
+            autostart = await InstallService.IsAutostartEnabledAsync();
+            var prog = new Progress<string>(Log);
             var (ok, resMsg) = await InstallService.InstallFromCurrentAsync(createDesktopShortcut: true, enableAutostart: autostart, prog);
             if (ok)
             {
@@ -1389,19 +1101,10 @@ public partial class MainWindow : Window
         }
         finally
         {
-            BtnSimpleInstall.Content = "⬇ Установить на ПК";
-            BtnSimpleInstall.IsEnabled = true;
+            SetSimpleBusy(false);
+            if (!_exiting && _settings.SimpleMode) RefreshSimple();
             BtnAdvInstallPc.IsEnabled = true;
         }
-    }
-
-    private void UpdateGeoOverview()
-    {
-        var running = KickGeoBypassService.IsRunning;
-        var location = running ? KickGeoBypassService.EgressLocation : "";
-        OverviewGeo.Text = running
-            ? (string.IsNullOrWhiteSpace(location) ? "Подключение…" : location)
-            : PsiphonService.IsRunning ? "Psiphon" : "Выключена";
     }
 
     private bool ConfirmDesktopClient() =>
@@ -1412,7 +1115,6 @@ public partial class MainWindow : Window
     private void UpdateGameTunnelUi(string status)
     {
         var running = GameTunnelService.IsRunning;
-        OverviewGame.Text = running ? "Запущен" : "Выключен";
         if (TxtGameTunnelStatus != null)
             TxtGameTunnelStatus.Text = $"Статус: {status}";
         if (BtnAdvGameTunnel != null)
@@ -1422,7 +1124,8 @@ public partial class MainWindow : Window
 
     private async Task EnsureAutoGameTunnelIfGamesFoundAsync()
     {
-        if (_gameTunnelAutoAttempted || _gameTunnelAutoInFlight || GameTunnelService.IsRunning) return;
+        if (_gameTunnelAutoAttempted || _gameTunnelAutoInFlight || GameTunnelService.IsRunning ||
+            string.IsNullOrEmpty(UsqueService.FindUsqueExe())) return;
         _gameTunnelAutoAttempted = true;
         _gameTunnelAutoInFlight = true;
         try
@@ -1452,7 +1155,6 @@ public partial class MainWindow : Window
             var prog = new Progress<string>(m =>
             {
                 if (TxtGameTunnelStatus != null) TxtGameTunnelStatus.Text = $"Статус: {m}";
-                if (_settings.SimpleMode) TxtSimpleFooter.Text = m;
             });
             var (ok, msg) = await GameTunnelService.StartAsync(_settings.ZapretDir, _settings.GameTunnelExtraCidrs, prog);
             Log(ok
@@ -1478,7 +1180,6 @@ public partial class MainWindow : Window
             try
             {
                 await Task.Run(GameTunnelService.Stop);
-                TxtSimpleFooter.Text = "Игровой туннель остановлен.";
                 Log("Игровой туннель AWS/EA остановлен, маршруты удалены.");
             }
             finally
@@ -1496,11 +1197,9 @@ public partial class MainWindow : Window
         {
             var prog = new Progress<string>(m =>
             {
-                TxtSimpleFooter.Text = m;
                 if (TxtGameTunnelStatus != null) TxtGameTunnelStatus.Text = $"Статус: {m}";
             });
             var (ok, msg) = await GameTunnelService.StartAsync(_settings.ZapretDir, _settings.GameTunnelExtraCidrs, prog);
-            TxtSimpleFooter.Text = msg;
             Log(msg);
             if (!ok)
                 MessageBox.Show(msg, "Игровой туннель (AWS/EA)", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1620,7 +1319,7 @@ public partial class MainWindow : Window
         CmbListFile.ItemsSource = null;
         ClearListEditor();
         _advancedDataLoaded = false;
-        if (_settings.SimpleMode) await RefreshSimpleAsync(runProbes: false);
+        if (_settings.SimpleMode) RefreshSimple();
         else await RefreshAllAsync();
         Log("Папка zapret2 выбрана.");
     }
@@ -1836,14 +1535,14 @@ public partial class MainWindow : Window
             TxtAppUpdateInfo.Text = $"Текущая версия: v{res.LocalVersion} • Последняя на GitHub: v{res.LatestVersion}" + (res.HasUpdate ? " (доступно обновление!)" : " (актуальна)");
             if (res.HasUpdate)
             {
-                TxtSimpleAppUpdateBanner.Text = $"Доступна новая версия ZapretHub v{res.LatestVersion}";
-                SimpleAppUpdateBanner.Visibility = Visibility.Visible;
+                BtnSimpleAppUpdate.Header = $"Обновить до версии {res.LatestVersion}";
+                BtnSimpleAppUpdate.Visibility = Visibility.Visible;
                 TxtAppUpdateStatus.Text = $"Найдена новая версия ZapretHub v{res.LatestVersion}. Нажмите «Обновить ZapretHub (SHA-256)».";
                 Log($"Доступно обновление ZapretHub: v{res.LocalVersion} → v{res.LatestVersion}");
             }
             else
             {
-                SimpleAppUpdateBanner.Visibility = Visibility.Collapsed;
+                BtnSimpleAppUpdate.Visibility = Visibility.Collapsed;
                 TxtAppUpdateStatus.Text = $"Установлена актуальная версия ZapretHub (v{res.LocalVersion}).";
             }
         }
@@ -1867,13 +1566,13 @@ public partial class MainWindow : Window
             TxtAppUpdateInfo.Text = $"Текущая версия: v{res.LocalVersion} • Последняя на GitHub: v{res.LatestVersion}" + (res.HasUpdate ? " (доступно обновление!)" : " (актуальна)");
             if (res.HasUpdate)
             {
-                TxtSimpleAppUpdateBanner.Text = $"Доступна новая версия ZapretHub v{res.LatestVersion}";
-                SimpleAppUpdateBanner.Visibility = Visibility.Visible;
+                BtnSimpleAppUpdate.Header = $"Обновить до версии {res.LatestVersion}";
+                BtnSimpleAppUpdate.Visibility = Visibility.Visible;
                 TxtAppUpdateStatus.Text = $"Доступна v{res.LatestVersion} ({res.ZipName}). SHA-256: {(string.IsNullOrEmpty(res.ZipSha256) ? "отсутствует" : "будет проверен")}.";
             }
             else
             {
-                SimpleAppUpdateBanner.Visibility = Visibility.Collapsed;
+                BtnSimpleAppUpdate.Visibility = Visibility.Collapsed;
                 TxtAppUpdateStatus.Text = $"Установлена последняя версия ZapretHub (v{res.LocalVersion}).";
             }
             Log(TxtAppUpdateStatus.Text);
@@ -1916,7 +1615,6 @@ public partial class MainWindow : Window
             var prog = new Progress<string>(msg =>
             {
                 TxtAppUpdateStatus.Text = msg;
-                TxtSimpleFooter.Text = msg;
                 Log(msg);
             });
             var (ok, msg) = await AppUpdaterService.DownloadAndLaunchSelfUpdateAsync(info, prog);

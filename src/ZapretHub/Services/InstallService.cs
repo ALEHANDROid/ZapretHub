@@ -237,7 +237,9 @@ public static class InstallService
 
         var srcDir = Path.GetFullPath(ConfigService.AppBaseDir).TrimEnd(Path.DirectorySeparatorChar);
         var dstDir = Path.GetFullPath(DefaultInstallDir).TrimEnd(Path.DirectorySeparatorChar);
-        var srcExe = Path.Combine(srcDir, "ZapretHub.exe");
+        // Browsers may rename repeated downloads to "ZapretHub (1).exe".
+        var srcExe = Environment.ProcessPath ?? Path.Combine(srcDir, "ZapretHub.exe");
+        var portable = ConfigService.IsPortableMode;
         var dstExe = Path.Combine(dstDir, "ZapretHub.exe");
 
         if (!File.Exists(srcExe))
@@ -265,8 +267,8 @@ public static class InstallService
                 await TryStopExistingInstancesInDirAsync(dstDir).ConfigureAwait(false);
 
                 // Release locked winws2.exe / WinDivert64.sys when overwriting an existing installation
-                if (hadServiceInDst || ZapretServiceManager.GetServiceImagePath(ZapretServiceManager.WinDivertServiceName)
-                        .Contains(dstZapretDir, StringComparison.OrdinalIgnoreCase))
+                if (portable && (hadServiceInDst || ZapretServiceManager.GetServiceImagePath(ZapretServiceManager.WinDivertServiceName)
+                        .Contains(dstZapretDir, StringComparison.OrdinalIgnoreCase)))
                 {
                     LogInstallStep("remove_old_services");
                     progress?.Report("Останавливаю службу zapret на время обновления файлов...");
@@ -276,33 +278,46 @@ public static class InstallService
                 // Copy main executable & README
                 LogInstallStep("copy_exe_and_core");
                 progress?.Report("Копирую ZapretHub.exe и компоненты...");
+                // Local SDK builds launched via ZapretHub.cmd need their managed files.
+                // A published single-file application has no external entry assembly.
+                var entryDll = Path.Combine(srcDir, "ZapretHub.dll");
+                if (File.Exists(entryDll) && AppContext.GetData("APP_CONTEXT_DEPS_FILES") is string deps &&
+                    deps.Split(';').Contains(Path.Combine(srcDir, "ZapretHub.deps.json"), StringComparer.OrdinalIgnoreCase))
+                {
+                    foreach (var name in new[] { "ZapretHub.dll", "ZapretHub.deps.json", "ZapretHub.runtimeconfig.json" })
+                        CopyFileWithRetry(Path.Combine(srcDir, name), Path.Combine(dstDir, name));
+                }
                 CopyFileWithRetry(srcExe, dstExe);
 
-                var readmeSrc = Path.Combine(srcDir, "README.txt");
-                if (File.Exists(readmeSrc))
-                    CopyFileWithRetry(readmeSrc, Path.Combine(dstDir, "README.txt"));
-
-                // Copy core\, extensions\, tor\ cleanly (never copying data\ secrets/config)
-                foreach (var sub in new[] { "core", "extensions", "tor" })
+                // A standalone EXE may live in Downloads next to unrelated data and programs.
+                if (portable)
                 {
-                    var s = Path.Combine(srcDir, sub);
-                    if (Directory.Exists(s))
-                        CopyDirectoryFiltered(s, Path.Combine(dstDir, sub), skipExistingUserFiles: false);
-                }
+                    var readmeSrc = Path.Combine(srcDir, "README.txt");
+                    if (File.Exists(readmeSrc))
+                        CopyFileWithRetry(readmeSrc, Path.Combine(dstDir, "README.txt"));
 
-                // Copy zapret\ while preserving any pre-existing installed user lists/flags/ACTIVE fakes
-                var srcZap = Path.Combine(srcDir, "zapret");
-                if (Directory.Exists(srcZap))
-                {
-                    LogInstallStep("copy_zapret");
-                    progress?.Report("Копирую ядро zapret2 и списки...");
-                    CopyDirectoryFiltered(srcZap, Path.Combine(dstDir, "zapret"), skipExistingUserFiles: true);
-                }
+                    // Copy core\, extensions\, tor\ cleanly (never copying data\ secrets/config)
+                    foreach (var sub in new[] { "core", "extensions", "tor" })
+                    {
+                        var s = Path.Combine(srcDir, sub);
+                        if (Directory.Exists(s))
+                            CopyDirectoryFiltered(s, Path.Combine(dstDir, sub), skipExistingUserFiles: false);
+                    }
 
-                // Migrate portable user state -> %LocalAppData%\ZapretHub\ (replacing stale settings if old ZapretDir no longer exists)
-                LogInstallStep("migrate_data");
-                progress?.Report("Переношу настройки в %LocalAppData%\\ZapretHub...");
-                MigratePortableDataToLocalAppData(srcDir, dstDir);
+                    // Copy zapret\ while preserving any pre-existing installed user lists/flags/ACTIVE fakes
+                    var srcZap = Path.Combine(srcDir, "zapret");
+                    if (Directory.Exists(srcZap))
+                    {
+                        LogInstallStep("copy_zapret");
+                        progress?.Report("Копирую ядро zapret2 и списки...");
+                        CopyDirectoryFiltered(srcZap, Path.Combine(dstDir, "zapret"), skipExistingUserFiles: true);
+                    }
+
+                    // Migrate portable user state -> %LocalAppData%\ZapretHub\ (replacing stale settings if old ZapretDir no longer exists)
+                    LogInstallStep("migrate_data");
+                    progress?.Report("Переношу настройки в %LocalAppData%\\ZapretHub...");
+                    MigratePortableDataToLocalAppData(srcDir, dstDir);
+                }
             }
 
             // Write .installed marker so ConfigService always uses %LocalAppData%\ZapretHub
@@ -330,7 +345,7 @@ public static class InstallService
             var needReinstallSvc = (hadRunningInDst || hadServiceInDst) ||
                 (st.ServiceInstalled &&
                  (ZapretServiceManager.IsZapretServiceStale(dstZapretDir) || ZapretServiceManager.IsWinDivertStale(dstZapretDir)));
-            if (needReinstallSvc)
+            if (portable && needReinstallSvc)
             {
                 LogInstallStep("rebind_services_start");
                 progress?.Report("Перепривязываю службы zapret и WinDivert к Program Files...");
@@ -344,6 +359,8 @@ public static class InstallService
                         var (svcOk, svcLog) = await ZapretServiceManager.InstallOrReinstallServiceAsync(dstZapretDir, bat)
                             .WaitAsync(TimeSpan.FromSeconds(45))
                             .ConfigureAwait(false);
+                        if (svcOk && !preStatus.ServiceState.Equals("Running", StringComparison.OrdinalIgnoreCase))
+                            await ZapretServiceManager.StopServiceAsync().ConfigureAwait(false);
                         LogInstallStep($"rebind_services_done ok={svcOk}");
                         if (!svcOk) LogInstallStep($"rebind_services_warn: {NetworkHelpers.Truncate(svcLog, 200)}");
                     }

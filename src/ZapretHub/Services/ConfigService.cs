@@ -18,6 +18,9 @@ public static partial class ConfigService
 
     public static string EmbeddedZapretDir => Path.Combine(AppBaseDir, "zapret");
 
+    // The Windows service needs a stable path even if the single-file launcher moves.
+    public static string ManagedZapretDir => Path.Combine(InstallService.DefaultInstallDir, "zapret");
+
     public static string EmbeddedSingBoxPath => Path.Combine(AppBaseDir, "core", "sing-box.exe");
 
     public static string EmbeddedPsiphonPath => Path.Combine(AppBaseDir, "core", "psiphon3.exe");
@@ -100,6 +103,9 @@ public static partial class ConfigService
         // 2. Saved user path if valid
         if (HasZapretCore(preferred))
             return preferred;
+
+        if (HasZapretCore(ManagedZapretDir))
+            return ManagedZapretDir;
 
         // 3. Existing external zapret-discord-youtube-* folder on C:\ (natural version sort: 1.10 > 1.9)
         try

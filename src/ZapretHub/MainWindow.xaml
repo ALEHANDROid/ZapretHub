@@ -3,162 +3,151 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ZapretHub"
         Icon="pack://application:,,,/Assets/ZapretHub.ico"
-        Width="460" Height="720" MinWidth="450" MinHeight="700"
+        Width="420" Height="550" MinWidth="360" MinHeight="400"
         ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}">
   <Grid>
     <!-- ==================== SIMPLE MODE (DEFAULT) ==================== -->
-    <Grid x:Name="SimpleRoot" Background="{StaticResource BgBrush}">
+    <Grid x:Name="SimpleRoot" TextOptions.TextFormattingMode="Display">
       <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="68"/>
       </Grid.RowDefinitions>
+      <Grid.Background>
+        <RadialGradientBrush Center="0.5,0.42" RadiusX="0.74" RadiusY="0.6">
+          <GradientStop Color="#E4EFFD" Offset="0"/>
+          <GradientStop Color="#F6F8FC" Offset="1"/>
+        </RadialGradientBrush>
+      </Grid.Background>
 
-      <!-- Simple Header -->
-      <DockPanel Grid.Row="0" Margin="20,12,20,4">
-        <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="Расширенный режим" Padding="11,5" FontSize="12" Click="BtnToggleAdvanced_Click"/>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Image Source="pack://application:,,,/Assets/ZapretHub.ico" Width="26" Height="26" Margin="0,0,9,0"/>
-          <TextBlock Text="ZapretHub" FontSize="19" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
-        </StackPanel>
-      </DockPanel>
-
-      <!-- Simple Center Body (fits completely with zero scrollbar even with game banner) -->
-      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,8">
-        <StackPanel VerticalAlignment="Center">
-          <!-- Giant Power Button (3px inset inside Grid so outer stroke never clips) -->
-          <Grid Width="142" Height="142" HorizontalAlignment="Center" Margin="0,2,0,8">
-            <Ellipse x:Name="PowerGlowRing" Width="140" Height="140" Fill="#162033" Stroke="#334155" StrokeThickness="2.5"/>
-            <Button x:Name="BtnSimplePower" Foreground="#92C9FF" Width="132" Height="132" Cursor="Hand" Click="BtnSimplePower_Click" BorderThickness="0" Background="Transparent">
+      <Viewbox StretchDirection="DownOnly" Margin="10,4">
+        <StackPanel Width="372" HorizontalAlignment="Center">
+          <Grid Width="300" Height="300">
+            <Ellipse Stroke="#180073E6" StrokeThickness="1"/>
+            <Ellipse Margin="19" Stroke="#260073E6" Fill="#38FFFFFF"/>
+            <Ellipse Margin="39" Stroke="White" StrokeThickness="2" Fill="#B0FFFFFF">
+              <Ellipse.Effect>
+                <DropShadowEffect Color="#366299" Opacity="0.16" BlurRadius="30" ShadowDepth="9"/>
+              </Ellipse.Effect>
+            </Ellipse>
+            <Button x:Name="BtnSimplePower" Width="196" Height="196" Cursor="Hand"
+                    Click="BtnSimplePower_Click" AutomationProperties.Name="Включить"
+                    AutomationProperties.HelpText="{Binding Text,ElementName=TxtSimpleSubline}">
               <Button.Template>
                 <ControlTemplate TargetType="Button">
-                  <Border x:Name="pbd" Width="132" Height="132" CornerRadius="66" Background="#1B2538" BorderBrush="#475569" BorderThickness="2">
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                      <Grid Height="42" Margin="0,0,0,10">
-                        <TextBlock x:Name="powerGlyph" Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="35" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Path x:Name="folderGlyph" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
-                              Stroke="{TemplateBinding Foreground}" StrokeThickness="2.5" StrokeLineJoin="Round"
-                              Data="M 2,7 Q 2,4 5,4 L 15,4 20,9 35,9 Q 38,9 38,12 L 38,29 Q 38,32 35,32 L 5,32 Q 2,32 2,29 Z M 2,15 L 38,15"/>
-                      </Grid>
-                      <ContentPresenter HorizontalAlignment="Center"/>
-                    </StackPanel>
-                  </Border>
+                  <Grid>
+                    <Grid x:Name="Face" RenderTransformOrigin=".5,.5">
+                      <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
+                      <Ellipse x:Name="Disc" Stroke="#70FFFFFF" StrokeThickness="1.5">
+                        <Ellipse.Fill>
+                          <LinearGradientBrush StartPoint=".26,0" EndPoint=".65,1">
+                            <GradientStop Offset="0" Color="#338FFF"/>
+                            <GradientStop Offset="0.62" Color="#0069ED"/>
+                            <GradientStop Offset="1" Color="#0053D3"/>
+                          </LinearGradientBrush>
+                        </Ellipse.Fill>
+                        <Ellipse.Effect>
+                          <DropShadowEffect Color="#005DD0" Opacity=".32" BlurRadius="22" ShadowDepth="7"/>
+                        </Ellipse.Effect>
+                      </Ellipse>
+                      <Ellipse x:Name="Shine" Fill="#18FFFFFF" Visibility="Hidden"/>
+                      <Ellipse x:Name="FocusRing" Stroke="#164579" StrokeThickness="3" Margin="-7" Visibility="Hidden"/>
+                      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                    </Grid>
+                  </Grid>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="Tag" Value="setup">
-                      <Setter TargetName="powerGlyph" Property="Visibility" Value="Collapsed"/>
-                      <Setter TargetName="folderGlyph" Property="Visibility" Value="Visible"/>
+                    <Trigger Property="Tag" Value="on">
+                      <Setter TargetName="Disc" Property="Fill">
+                        <Setter.Value>
+                          <LinearGradientBrush StartPoint=".25,0" EndPoint=".6,1">
+                            <GradientStop Color="#12B58C" Offset="0"/>
+                            <GradientStop Color="#008269" Offset=".68"/>
+                            <GradientStop Color="#006758" Offset="1"/>
+                          </LinearGradientBrush>
+                        </Setter.Value>
+                      </Setter>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                      <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                     </Trigger>
                     <Trigger Property="IsMouseOver" Value="True">
-                      <Setter TargetName="pbd" Property="Background" Value="#24314A"/>
+                      <Setter TargetName="Shine" Property="Visibility" Value="Visible"/>
                     </Trigger>
                     <Trigger Property="IsPressed" Value="True">
-                      <Setter TargetName="pbd" Property="RenderTransform">
-                        <Setter.Value>
-                          <ScaleTransform ScaleX="0.96" ScaleY="0.96" CenterX="66" CenterY="66"/>
-                        </Setter.Value>
+                      <Setter TargetName="Face" Property="RenderTransform">
+                        <Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value>
                       </Setter>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Button.Template>
-              <TextBlock x:Name="TxtSimplePowerLabel" Text="Включить" FontSize="13" MaxWidth="114" TextTrimming="CharacterEllipsis" FontWeight="Bold" Foreground="White"/>
+              <StackPanel>
+                <Grid Width="60" Height="60" Margin="0,0,0,10">
+                  <Path x:Name="PowerSymbol" Stroke="White" StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Data="M30,5 L30,29 M16.5,12 A23,23 0 1 0 43.5,12"/>
+                  <Path x:Name="PowerSpinner" Visibility="Collapsed" Stroke="White" StrokeThickness="5"
+                        Data="M30,7 A23,23 0 1 1 7,30" StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin=".5,.5" Stretch="None">
+                    <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+                    <Path.Style>
+                      <Style TargetType="Path">
+                        <Style.Triggers>
+                          <Trigger Property="IsVisible" Value="True">
+                            <Trigger.EnterActions>
+                              <BeginStoryboard x:Name="Spin">
+                                <Storyboard>
+                                  <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)" From="0" To="360" Duration="0:0:1" RepeatBehavior="Forever"/>
+                                </Storyboard>
+                              </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions><RemoveStoryboard BeginStoryboardName="Spin"/></Trigger.ExitActions>
+                          </Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Path.Style>
+                  </Path>
+                </Grid>
+                <TextBlock x:Name="TxtSimplePowerLabel" Text="Включить" Foreground="White" FontSize="19"
+                           FontWeight="SemiBold" HorizontalAlignment="Center"/>
+              </StackPanel>
             </Button>
           </Grid>
-
-          <!-- Plain Generalized Status Headline -->
-          <TextBlock x:Name="TxtSimpleHeadline" Text="Не подключено" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-          <TextBlock x:Name="TxtSimpleSubline" Text="Нажмите кнопку, чтобы включить свободный доступ" FontSize="12" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,8"/>
-
-          <Border Style="{StaticResource CardStyle}" Padding="14,6" Margin="0,0,0,8">
-            <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-              <TextBlock Grid.Row="0" Text="DPI-обход" FontSize="13" Margin="0,2"/>
-              <TextBlock Grid.Row="0" Grid.Column="1" x:Name="OverviewDpi" Text="—" FontSize="12" Foreground="#B7C7DB" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-              <TextBlock Grid.Row="1" Text="Смена региона" FontSize="13" Margin="0,2"/>
-              <TextBlock Grid.Row="1" Grid.Column="1" x:Name="OverviewGeo" Text="—" FontSize="12" Foreground="#B7C7DB" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-              <TextBlock Grid.Row="2" Text="Игровой туннель" FontSize="13" Margin="0,2"/>
-              <TextBlock Grid.Row="2" Grid.Column="1" x:Name="OverviewGame" Text="—" FontSize="12" Foreground="#B7C7DB" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-            </Grid>
-          </Border>
-          <UniformGrid Columns="3" Margin="-3,0,-3,12">
-            <Border Style="{StaticResource CardStyle}" Margin="3,0" Padding="3,8">
-              <StackPanel HorizontalAlignment="Center">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE714;" FontSize="20" Foreground="#92C9FF" HorizontalAlignment="Center"/>
-                <TextBlock Text="Видео и стримы" FontSize="12" FontWeight="SemiBold" Margin="0,7,0,5" HorizontalAlignment="Center"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <Ellipse x:Name="DotMedia" Width="6" Height="6" Fill="#64748B" Margin="0,0,5,0"/>
-                  <TextBlock x:Name="TxtStatusMedia" Text="Нет данных" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
-                </StackPanel>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource CardStyle}" Margin="3,0" Padding="3,8">
-              <StackPanel HorizontalAlignment="Center">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7FC;" FontSize="20" Foreground="#92C9FF" HorizontalAlignment="Center"/>
-                <TextBlock Text="Игры" FontSize="12" FontWeight="SemiBold" Margin="0,7,0,5" HorizontalAlignment="Center"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <Ellipse x:Name="DotGames" Width="6" Height="6" Fill="#64748B" Margin="0,0,5,0"/>
-                  <TextBlock x:Name="TxtStatusGames" Text="Нет данных" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
-                </StackPanel>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource CardStyle}" Margin="3,0" Padding="3,8">
-              <StackPanel HorizontalAlignment="Center">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" FontSize="20" Foreground="#92C9FF" HorizontalAlignment="Center"/>
-                <TextBlock Text="Сайты" FontSize="12" FontWeight="SemiBold" Margin="0,7,0,5" HorizontalAlignment="Center"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                  <Ellipse x:Name="DotSites" Width="6" Height="6" Fill="#64748B" Margin="0,0,5,0"/>
-                  <TextBlock x:Name="TxtStatusSites" Text="Нет данных" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
-                </StackPanel>
-              </StackPanel>
-            </Border>
-          </UniformGrid>
-
-          <!-- Auto-detected Blocked Games Offer Banner -->
-          <Border x:Name="SimpleGameBanner" Style="{StaticResource CardStyle}" Background="#2B1E10" BorderBrush="#D97706" Padding="11,6" Margin="0,0,0,8" Visibility="Collapsed">
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Background="#D97706" Content="Исправить" Padding="11,4" FontSize="12" Margin="8,0,0,0" Click="BtnSimpleFixGames_Click"/>
-              <TextBlock x:Name="TxtSimpleGameBanner" Text="Обнаружены игры с ограничением" FontSize="12" Foreground="#FDE68A" VerticalAlignment="Center" TextWrapping="Wrap"/>
-            </DockPanel>
-          </Border>
-
-          <!-- App Auto-Update Banner (shown only when a newer GitHub release is found) -->
-          <Border x:Name="SimpleAppUpdateBanner" Style="{StaticResource CardStyle}" Background="#17223B" BorderBrush="#3B82F6" Padding="11,6" Margin="0,0,0,8" Visibility="Collapsed">
-            <DockPanel>
-              <Button x:Name="BtnSimpleAppUpdate" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Background="#2563EB" Content="Обновить" Padding="11,4" FontSize="12" Margin="8,0,0,0" Click="BtnAppUpdateInstall_Click"/>
-              <TextBlock x:Name="TxtSimpleAppUpdateBanner" Text="Доступно обновление ZapretHub" FontSize="12" Foreground="#BFDBFE" VerticalAlignment="Center" TextWrapping="Wrap"/>
-            </DockPanel>
-          </Border>
-
-          <!-- 2 Clean Action Buttons -->
-          <Button x:Name="BtnSimpleFix" Style="{StaticResource PrimaryBtn}" Content="Автонастройка соединения" Padding="12,9" FontSize="13" Margin="0,0,0,7" Click="BtnSimpleFix_Click"/>
-          <Button x:Name="BtnSimpleBackup" Style="{StaticResource SecondaryBtn}" Content="Смена региона" ToolTip="Внешний клиент Psiphon может открыть браузер" Padding="12,8" FontSize="12.5" Click="BtnSimpleBackup_Click"/>
-
-          <!-- Thin Install & Autostart Row -->
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
-            <CheckBox x:Name="ChkSimpleAutostart" Content="Автозапуск с Windows" FontSize="11.5" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Click="ChkAutostart_Click"/>
-            <TextBlock x:Name="TxtSimpleInstallSep" Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="8,0"/>
-            <Button x:Name="BtnSimpleInstall" Style="{StaticResource LinkBtn}" Content="⬇ Установить на ПК" ToolTip="Полноценная установка в Program Files\ZapretHub с переносом настроек, ярлыками и удалением через Windows" Foreground="#60A5FA" FontSize="11.5" Padding="4,2" Click="BtnInstallPc_Click"/>
-          </StackPanel>
-
-          <!-- Thin Feedback Row -->
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
-            <Button x:Name="BtnSimpleCopyReport" Style="{StaticResource LinkBtn}" Content="Отчёт" ToolTip="Скопировать обезличенный отчёт (без IP, путей и ключей)" FontSize="11.5" Click="BtnCopyAnonReport_Click"/>
-            <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
-            <Button x:Name="BtnSimpleReportIssue" Style="{StaticResource LinkBtn}" Content="Сообщить об ошибке" ToolTip="Сообщить об ошибке или проблеме с игрой/сайтом (GitHub Issues)" FontSize="11.5" Click="BtnReportIssue_Click"/>
-            <TextBlock Text="·" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center" Margin="2,0"/>
-            <Button x:Name="BtnSimpleDiscussions" Style="{StaticResource LinkBtn}" Content="Отзыв" ToolTip="Задать вопрос, оставить отзыв или предложить идею (GitHub Discussions)" FontSize="11.5" Click="BtnOpenDiscussions_Click"/>
-          </StackPanel>
+          <TextBlock x:Name="TxtSimpleHeadline" Text="Не подключено" Foreground="#191C22" FontSize="26"
+                     FontWeight="SemiBold" TextAlignment="Center" Margin="0,10,0,7" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="TxtSimpleSubline" Text="Всё настроится автоматически" FontSize="15" LineHeight="21" Height="46"
+                     Foreground="#596478" TextAlignment="Center" TextWrapping="Wrap" Margin="12,0"/>
         </StackPanel>
-      </ScrollViewer>
+      </Viewbox>
 
-      <!-- Simple Footer -->
-      <Border Grid.Row="2" Padding="18,8" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Background="{StaticResource SidebarBrush}">
-        <DockPanel>
-          <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryBtn}" Content="↻" Padding="8,2" FontSize="12" Click="BtnSimpleRefresh_Click" Margin="8,0,0,0"/>
-          <TextBlock x:Name="TxtSimpleFooter" Text="Готово" FontSize="11.5" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <Border Grid.Row="1" Background="#98FFFFFF" BorderBrush="#E3E7ED" BorderThickness="0,1,0,0" Padding="23,0">
+        <DockPanel LastChildFill="False" VerticalAlignment="Center">
+          <Menu DockPanel.Dock="Right" Background="Transparent" x:Name="SimpleMenu" FontSize="14">
+            <MenuItem Cursor="Hand" AutomationProperties.Name="Ещё" ToolTip="Ещё" Foreground="#34435B">
+              <MenuItem.Header>
+                <Border Background="#E9EEF6" CornerRadius="16" Width="40" Height="32">
+                  <Path Fill="#354760" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Data="M0,2 A2,2 0 1 1 4,2 A2,2 0 1 1 0,2 M7,2 A2,2 0 1 1 11,2 A2,2 0 1 1 7,2 M14,2 A2,2 0 1 1 18,2 A2,2 0 1 1 14,2"/>
+                </Border>
+              </MenuItem.Header>
+              <MenuItem x:Name="BtnSimpleAppUpdate" Visibility="Collapsed" Header="Обновить приложение" Click="BtnAppUpdateInstall_Click"/>
+              <MenuItem Header="Расширенный режим" Click="BtnToggleAdvanced_Click"/>
+              <MenuItem x:Name="ChkSimpleAutostart" IsCheckable="True" Header="Запускать вместе с Windows" Click="ChkAutostart_Click"/>
+              <Separator/>
+              <MenuItem x:Name="BtnSimpleCopyReport" Header="Скопировать отчёт" Click="BtnCopyAnonReport_Click"/>
+              <MenuItem Header="Сообщить о проблеме" Click="BtnReportIssue_Click"/>
+              <MenuItem Header="Оставить отзыв" Click="BtnOpenDiscussions_Click"/>
+            </MenuItem>
+          </Menu>
+          <StackPanel x:Name="SimpleInstall" Orientation="Horizontal" VerticalAlignment="Center">
+            <Path Stroke="#0062D6" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeEndLineCap="Round"
+                  StrokeStartLineCap="Round" Margin="0,0,9,0" VerticalAlignment="Center"
+                  Data="M9,1 V12 M4.5,7.5 L9,12 L13.5,7.5 M1,12 V16 Q1,18 3,18 H15 Q17,18 17,16 V12"/>
+            <TextBlock VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold">
+              <Hyperlink x:Name="BtnSimpleInstall" Foreground="#0062CF" TextDecorations="{x:Null}" Click="BtnInstallPc_Click">Установить на компьютер</Hyperlink>
+            </TextBlock>
+          </StackPanel>
+          <TextBlock x:Name="SimpleInstalled" Visibility="Collapsed" Foreground="#596478" FontSize="14"
+                     VerticalAlignment="Center" Text="Установлено на компьютере"/>
         </DockPanel>
       </Border>
     </Grid>

@@ -3,7 +3,7 @@
 ; Source folder expects the prepared ZapretHub-Portable layout (without data\ or user secrets).
 
 #define MyAppName "ZapretHub"
-#define MyAppVersion "1.7.3"
+#define MyAppVersion "1.7.4"
 #define MyAppPublisher "ZapretHub"
 #define MyAppURL "https://github.com/ALEHANDROid/ZapretHub"
 #define MyAppExeName "ZapretHub.exe"

@@ -59,10 +59,10 @@ jobs:
       - name: Publish single-file win-x64
         run: dotnet publish src/ZapretHub/ZapretHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish_out
 
-      - name: Launch the packaged EXE without a zapret core
+      - name: Check single-button startup and local installation
         shell: powershell
-        timeout-minutes: 2
-        run: .\tests\WindowsChecks\CheckPublished.ps1 -Executable publish_out\ZapretHub.exe
+        timeout-minutes: 3
+        run: .\tests\WindowsChecks\CheckPublished.ps1 -Executable publish_out\ZapretHub.exe -TestInstall
 
       - name: Compute SHA-256
         shell: pwsh
@@ -343,9 +343,9 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ZapretHub ${{ needs.build-windows.outputs.version }} · Windows + Android
           body: |
-            **Windows** открывается без установленного ядра. Исправлена ошибка конструктора `ZapretHub.MainWindow` при первом запуске. Выбрать папку zapret2 можно прямо на главном экране.
+            **Windows** · В простом режиме осталась одна кнопка «Включить / Выключить». При первом подключении ZapretHub сам загрузит и проверит компоненты. Установка на компьютер доступна по ссылке внизу окна. Дополнительные настройки находятся в меню «…».
 
-            **Android** учитывает тип подключения при загрузке медиа, объединяет повторные DNS-запросы и запоминает доступный DNS-сервер на время сеанса. Если превью или видео не загружаются, нажмите **Проверить сеть**. Приложение проверит загрузку 64 КБ с GitHub через VPN и покажет этап сбоя.
+            **Android** · Совместный выпуск с Windows. Функции Android остались прежними, подпись сохранена.
 
             **Переход с тестовых APK.** Начиная с 1.7.2 используется постоянная подпись. Перед удалением старой версии сохраните настройки. Если Android сообщает о несовместимой подписи, удалите старую установку и установите новый APK. Отдельную версию Debug достаточно отключить.
 
@@ -362,8 +362,8 @@ jobs:
 
             ### Установка
 
-            - **Windows 10 и 11.** Замените EXE, сохранив папки настроек и сетевых компонентов. При первом запуске распакуйте [ядро zapret2](https://github.com/Flowseal/zapret-discord-youtube/releases/latest) и нажмите **Выбрать папку**. Укажите каталог, содержащий `bin\winws2.exe`.
-            - **Android.** Установите один APK поверх стабильной версии 1.7.2. Если архитектура устройства неизвестна, подойдёт универсальная сборка.
+            - **Windows 10 и 11.** Откройте EXE и подтвердите запрос Windows. Нажмите **Включить**. Для первой настройки нужен интернет (около 2 МБ). При обновлении сохраните папки с настройками и компонентами.
+            - **Android.** Установите один APK поверх стабильной версии 1.7.2 или новее. Если архитектура устройства неизвестна, подойдёт универсальная сборка.
 
             [Windows](https://github.com/${{ github.repository }}/blob/main/docs/GUIDE.md) · [Android и лицензии](https://github.com/${{ github.repository }}/blob/main/android/README.md) · [Сообщить об ошибке](https://github.com/${{ github.repository }}/issues/new/choose)
           files: |
