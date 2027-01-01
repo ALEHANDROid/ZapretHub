@@ -129,24 +129,55 @@ public static class ZapretUpdaterService
 
     // Bootstrap a complete, known release. The update path intentionally skips files
     // such as ACTIVE_*.bin and ipset-all.txt that a new installation needs.
-    private const string FirstRunUrl = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip";
+    internal const string FirstRunArchive = "zapret-discord-youtube-2.0.0.zip";
+    private const string FirstRunUrl = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/" + FirstRunArchive;
+    private const string FirstRunAssetApi = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/assets/826909585";
     private const string FirstRunHash = "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70";
 
-    public static Task<string> EnsureFirstRunCoreAsync(CancellationToken ct) =>
-        PrepareFirstRunCoreAsync(ConfigService.ManagedZapretDir,
-            (path, token) => NetworkHelpers.DownloadHttpsOnlyFileAsync(SharedClient, FirstRunUrl, path, 12 * 1024 * 1024, token), ct);
+    internal static bool HasVerifiedLocalArchive(string directory)
+    {
+        try
+        {
+            var archive = new FileInfo(Path.Combine(directory, FirstRunArchive));
+            return archive.Exists && archive.Length == 1795254 &&
+                   FirstRunHash.Equals(SafeZip.ComputeSha256(archive.FullName), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    public static Task<string> EnsureFirstRunCoreAsync(CancellationToken ct) => Task.Run(async () =>
+    {
+        var retry = false;
+        async Task GetPackageAsync(string path, CancellationToken token)
+        {
+            if (HasVerifiedLocalArchive(ConfigService.AppBaseDir))
+            {
+                File.Copy(Path.Combine(ConfigService.AppBaseDir, FirstRunArchive), path);
+                return;
+            }
+
+            var url = retry ? FirstRunAssetApi : FirstRunUrl;
+            using var client = CreateSharedClient(retry ? 30 : 10);
+            client.DefaultRequestHeaders.Accept.Clear();
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/octet-stream");
+            retry = true;
+            await NetworkHelpers.DownloadHttpsOnlyFileAsync(client, url, path, 12 * 1024 * 1024, token);
+        }
+        return await PrepareFirstRunCoreAsync(ConfigService.ManagedZapretDir, GetPackageAsync, ct);
+    }, ct);
 
     internal static async Task<string> PrepareFirstRunCoreAsync(string target,
         Func<string, CancellationToken, Task> download, CancellationToken ct)
     {
-        if (ConfigService.HasZapretCore(target)) return target;
+        if (ConfigService.CanStartZapret(target)) return target;
         var parent = Path.GetDirectoryName(target)!;
         Directory.CreateDirectory(parent);
         // Keep an incomplete previous installation intact, including user lists.
         if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
         {
             target = Path.Combine(parent, "zapret-2.0.0");
-            if (ConfigService.HasZapretCore(target)) return target;
+            if (ConfigService.CanStartZapret(target)) return target;
         }
         var staging = Path.Combine(parent, $".setup-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
@@ -177,7 +208,7 @@ public static class ZapretUpdaterService
                 if (!File.Exists(Path.Combine(payload, file))) throw new InvalidDataException($"Нет файла {file}.");
             ZapretServiceManager.BuildWinws2Args(payload, Path.Combine(payload, "general (EXP).bat"));
             ct.ThrowIfCancellationRequested();
-            if (ConfigService.HasZapretCore(target)) return target;
+            if (ConfigService.CanStartZapret(target)) return target;
             if (Directory.Exists(target)) Directory.Delete(target, recursive: false);
             Directory.Move(payload, target);
             return target;
@@ -530,9 +561,9 @@ public static class ZapretUpdaterService
 
     private static readonly HttpClient SharedClient = CreateSharedClient();
 
-    private static HttpClient CreateSharedClient()
+    private static HttpClient CreateSharedClient(int connectSeconds = 6)
     {
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(6) };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectTimeout = TimeSpan.FromSeconds(connectSeconds) };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"{NetworkHelpers.DefaultUserAgent} (+https://github.com/Flowseal/zapret-discord-youtube)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");

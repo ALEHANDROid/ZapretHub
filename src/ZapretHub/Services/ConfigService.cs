@@ -39,6 +39,18 @@ public static partial class ConfigService
         !string.IsNullOrWhiteSpace(directory) && Path.IsPathFullyQualified(directory) &&
         File.Exists(Path.Combine(directory, "bin", "winws2.exe"));
 
+    // An interrupted manual extraction may leave only the executable. Keep the
+    // directory available to the advanced editor but don't try to run it.
+    internal static bool CanStartZapret(string directory)
+    {
+        if (!HasZapretCore(directory) ||
+            !File.Exists(Path.Combine(directory, "bin", "WinDivert64.sys")) ||
+            !File.Exists(Path.Combine(directory, "bin", "WinDivert.dll"))) return false;
+        try { return Directory.EnumerateFiles(directory, "general*.bat").Any(); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     public static bool IsPortableMode => !IsInstalledMode && HasZapretCore(EmbeddedZapretDir);
 
     public static string AppDataDir

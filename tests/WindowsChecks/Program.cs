@@ -104,6 +104,11 @@ internal static class Program
         var zip = Environment.GetEnvironmentVariable("ZAPRETHUB_TEST_CORE_ZIP");
         if (!string.IsNullOrEmpty(zip))
         {
+            var sidecar = Path.Combine(root, ZapretUpdaterService.FirstRunArchive);
+            File.WriteAllText(sidecar, "incomplete");
+            if (ZapretUpdaterService.HasVerifiedLocalArchive(root)) throw new Exception("Invalid archive accepted");
+            File.Copy(zip, sidecar, true);
+            if (!ZapretUpdaterService.HasVerifiedLocalArchive(root)) throw new Exception("Offline archive unavailable");
             var attempts = 0;
             var installed = await ZapretUpdaterService.PrepareFirstRunCoreAsync(target, (file, _) =>
             {
@@ -120,12 +125,24 @@ internal static class Program
                 !File.Exists(Path.Combine(target, "lists", "ipset-all.txt")) ||
                 !File.Exists(Path.Combine(target, "bin", "ACTIVE_GAME_UDP.bin")))
                 throw new Exception("Incomplete first run");
-            Console.WriteLine("Official archive validated and installed in isolated directory");
+            var incomplete = Path.Combine(root, "другая папка", "zapret");
+            Directory.CreateDirectory(Path.Combine(incomplete, "bin"));
+            var old = Path.Combine(incomplete, "bin", "winws2.exe");
+            File.WriteAllText(old, "preserve");
+            var repaired = await ZapretUpdaterService.PrepareFirstRunCoreAsync(incomplete,
+                (file, _) => { File.Copy(zip, file); return Task.CompletedTask; }, default);
+            if (File.ReadAllText(old) != "preserve" || !ConfigService.CanStartZapret(repaired))
+                throw new Exception("Incomplete core was overwritten or not recovered");
+            Console.WriteLine("Official archive validated, installed and recovered in isolated directories");
         }
         else
         {
             Directory.CreateDirectory(Path.Combine(target, "bin"));
             File.WriteAllText(Path.Combine(target, "bin", "winws2.exe"), "existing");
+            if (ConfigService.CanStartZapret(target)) throw new Exception("Incomplete core accepted");
+            File.WriteAllText(Path.Combine(target, "bin", "WinDivert.dll"), "test");
+            File.WriteAllText(Path.Combine(target, "bin", "WinDivert64.sys"), "test");
+            File.WriteAllText(Path.Combine(target, "general.bat"), "test");
         }
         var again = await ZapretUpdaterService.PrepareFirstRunCoreAsync(target,
             (_, _) => throw new Exception("Repeated download"), default);

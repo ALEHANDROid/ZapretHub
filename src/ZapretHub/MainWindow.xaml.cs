@@ -145,7 +145,7 @@ public partial class MainWindow : Window
                     _ = CheckAppUpdatesBackgroundAsync();
                 }
                 if (_settings.AutoGameUdpTunnel && !GameTunnelService.IsRunning &&
-                    (!_settings.SimpleMode || BtnSimplePower.Tag as string == "on"))
+                    (!_settings.SimpleMode || BtnSimplePower.Tag is "on"))
                 {
                     _ = EnsureAutoGameTunnelIfGamesFoundAsync();
                 }
@@ -270,7 +270,7 @@ public partial class MainWindow : Window
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Режим: Только zapret2", null, async (_, _) => await RunTrayActionAsync(async () =>
         {
-            if (_settings.SimpleMode && !HasCore)
+            if (_settings.SimpleMode && !ConfigService.CanStartZapret(_settings.ZapretDir))
             {
                 ShowFromTray();
                 if (!SimpleActive(ZapretServiceManager.GetStatus(_settings.ZapretDir)))
@@ -513,15 +513,15 @@ public partial class MainWindow : Window
         var status = ZapretServiceManager.GetStatus(_settings.ZapretDir);
         var on = SimpleActive(status);
         SetSimplePowerVisual(on, on ? "Подключено" : "Не подключено",
-            on ? "Можно свернуть окно" : HasCore ? "Всё готово к подключению" : "Настроим всё автоматически");
+            on ? "Можно свернуть окно" : ConfigService.CanStartZapret(_settings.ZapretDir) ? "Всё готово к подключению" : "Настроим всё автоматически");
         UpdateTrayColor(on ? ActiveMode.ZapretOnly : ActiveMode.Off, on ? "ZapretHub включён" : "ZapretHub выключен");
         return on;
     }
 
     private async Task EnsureSimpleCoreAsync()
     {
-        if (HasCore) return;
-        SetSimplePowerVisual(false, "Первая настройка", "Загружаем и проверяем файлы (2 МБ)…", "Подготовка");
+        if (ConfigService.CanStartZapret(_settings.ZapretDir)) return;
+        SetSimplePowerVisual(false, "Первая настройка", "Готовим и проверяем файлы (2 МБ)…", "Подготовка");
         var dir = await ZapretUpdaterService.EnsureFirstRunCoreAsync(_lifetime.Token);
         _settings.ZapretDir = dir;
         ConfigService.Save(_settings);
@@ -566,6 +566,13 @@ public partial class MainWindow : Window
                 }
             }
 
+            // Slow service transitions should not appear as a failed click.
+            for (var i = 0; i < 16 && !_exiting; i++)
+            {
+                var (_, state) = WinServiceHelper.QueryState(ZapretServiceManager.ServiceName);
+                if (state is not ("StartPending" or "StopPending")) break;
+                await Task.Delay(250, _lifetime.Token);
+            }
             if (!_exiting && RefreshSimple() == stopping)
                 ShowSimpleFailure(stopping);
         }
@@ -589,7 +596,7 @@ public partial class MainWindow : Window
         {
             UnauthorizedAccessException => "Запустите приложение от имени администратора.",
             InvalidDataException => "Не удалось проверить файлы. Повторите попытку.",
-            _ when !HasCore => "Проверьте интернет и нажмите «Включить» ещё раз.",
+            _ when !ConfigService.CanStartZapret(_settings.ZapretDir) => "Проверьте интернет и нажмите «Включить» ещё раз.",
             _ => "Попробуйте ещё раз. Если не поможет, откройте «Ещё» → «Скопировать отчёт»."
         };
         SetSimplePowerVisual(stopping, stopping ? "Не удалось отключить" : "Не удалось включить", hint);

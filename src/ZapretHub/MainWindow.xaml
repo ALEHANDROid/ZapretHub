@@ -122,17 +122,65 @@
       <Border Grid.Row="1" Background="#98FFFFFF" BorderBrush="#E3E7ED" BorderThickness="0,1,0,0" Padding="23,0">
         <DockPanel LastChildFill="False" VerticalAlignment="Center">
           <Menu DockPanel.Dock="Right" Background="Transparent" x:Name="SimpleMenu" FontSize="14">
-            <MenuItem Cursor="Hand" AutomationProperties.Name="Ещё" ToolTip="Ещё" Foreground="#34435B">
-              <MenuItem.Header>
-                <Border Background="#E9EEF6" CornerRadius="16" Width="40" Height="32">
-                  <Path Fill="#354760" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Data="M0,2 A2,2 0 1 1 4,2 A2,2 0 1 1 0,2 M7,2 A2,2 0 1 1 11,2 A2,2 0 1 1 7,2 M14,2 A2,2 0 1 1 18,2 A2,2 0 1 1 14,2"/>
-                </Border>
-              </MenuItem.Header>
+            <MenuItem Cursor="Hand" AutomationProperties.Name="Ещё" ToolTip="Ещё">
+              <MenuItem.Template>
+                <ControlTemplate TargetType="MenuItem">
+                  <Grid>
+                    <Border x:Name="More" Background="#E9EEF6" CornerRadius="16" Width="42" Height="32">
+                      <Path Fill="#354760" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Data="M0,2 A2,2 0 1 1 4,2 A2,2 0 1 1 0,2 M7,2 A2,2 0 1 1 11,2 A2,2 0 1 1 7,2 M14,2 A2,2 0 1 1 18,2 A2,2 0 1 1 14,2"/>
+                    </Border>
+                    <Popup x:Name="PART_Popup" Placement="Top" HorizontalOffset="-228"
+                           PlacementTarget="{Binding ElementName=More}" AllowsTransparency="True"
+                           IsOpen="{Binding IsSubmenuOpen,RelativeSource={RelativeSource TemplatedParent}}">
+                      <Border Background="White" BorderBrush="#E0E5EF" BorderThickness="1" CornerRadius="16"
+                              Padding="6" Margin="14" Width="256">
+                        <Border.Effect>
+                          <DropShadowEffect Color="#22395B" ShadowDepth="3" BlurRadius="14" Opacity=".18"/>
+                        </Border.Effect>
+                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                      </Border>
+                    </Popup>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True">
+                      <Setter TargetName="More" Property="Background" Value="#D2E4FF"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </MenuItem.Template>
+              <MenuItem.ItemContainerStyle>
+                <Style TargetType="MenuItem">
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="10" Padding="12,9">
+                          <DockPanel>
+                            <Path x:Name="Check" DockPanel.Dock="Right" Data="M0,5 L4,9 L13,0"
+                                  VerticalAlignment="Center" Stroke="#0062CF" StrokeThickness="2" Visibility="Hidden"/>
+                            <TextBlock Text="{TemplateBinding Header}" Foreground="#202735" FontSize="14"/>
+                          </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                          </Trigger>
+                          <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="#EAF2FF"/>
+                          </Trigger>
+                          <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Row" Property="Opacity" Value=".5"/>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+              </MenuItem.ItemContainerStyle>
               <MenuItem x:Name="BtnSimpleAppUpdate" Visibility="Collapsed" Header="Обновить приложение" Click="BtnAppUpdateInstall_Click"/>
               <MenuItem Header="Расширенный режим" Click="BtnToggleAdvanced_Click"/>
               <MenuItem x:Name="ChkSimpleAutostart" IsCheckable="True" Header="Запускать вместе с Windows" Click="ChkAutostart_Click"/>
-              <Separator/>
+              <Separator Margin="10,4" Style="{StaticResource {x:Static MenuItem.SeparatorStyleKey}}"/>
               <MenuItem x:Name="BtnSimpleCopyReport" Header="Скопировать отчёт" Click="BtnCopyAnonReport_Click"/>
               <MenuItem Header="Сообщить о проблеме" Click="BtnReportIssue_Click"/>
               <MenuItem Header="Оставить отзыв" Click="BtnOpenDiscussions_Click"/>

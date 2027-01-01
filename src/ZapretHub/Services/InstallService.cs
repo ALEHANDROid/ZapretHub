@@ -288,6 +288,12 @@ public static class InstallService
                         CopyFileWithRetry(Path.Combine(srcDir, name), Path.Combine(dstDir, name));
                 }
                 CopyFileWithRetry(srcExe, dstExe);
+                if (!portable && !ConfigService.CanStartZapret(dstZapretDir) &&
+                    ZapretUpdaterService.HasVerifiedLocalArchive(srcDir))
+                {
+                    var archive = ZapretUpdaterService.FirstRunArchive;
+                    CopyFileWithRetry(Path.Combine(srcDir, archive), Path.Combine(dstDir, archive));
+                }
 
                 // A standalone EXE may live in Downloads next to unrelated data and programs.
                 if (portable)
